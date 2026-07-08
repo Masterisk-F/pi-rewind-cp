@@ -2,7 +2,15 @@
 
 Pi extension providing `/rewind` checkpoint navigation using **per-file `cp --reflink=auto` undo snapshots**.
 
-Instead of copying entire directories every turn, only files modified by write/edit tools are snapshotted before modification. Restore works by undoing these file-level snapshots in reverse order (latest → target).
+### Motivation
+
+Most existing Pi rewind plugins use git to manage checkpoint history. On every turn, they copy the **entire project directory** to a separate location to create a git commit.
+
+This becomes a problem when working in directories with many files — your home directory, a large monorepo, or anything with heavy `node_modules`. Each rewind turn either **consumes significant disk space** or **spends a long time copying files**, making the feature impractical.
+
+Claude Code's rewind does not have this problem. It only tracks the files that the AI actually edited, and that appears to work well. This project mimics that approach.
+
+**Only files modified by write/edit tools are tracked. Unchanged files are never copied.**
 
 ## Features
 
