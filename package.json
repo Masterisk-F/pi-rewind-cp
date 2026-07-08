@@ -1,0 +1,57 @@
+{
+  "name": "pi-rewind-cp",
+  "version": "0.1.0",
+  "description": "Pi extension providing /rewind checkpoint navigation using cp --reflink=auto snapshots",
+  "keywords": [
+    "checkpoint",
+    "extension",
+    "pi",
+    "pi-package",
+    "rewind",
+    "cow",
+    "btrfs"
+  ],
+  "license": "GPL-3.0",
+  "author": "",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.mjs",
+  "exports": {
+    ".": "./dist/index.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./dist/index.mjs"
+    ]
+  },
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "bun-types": "latest",
+    "tsdown": "^0.22.0",
+    "typescript": "^6.0.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": false
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
+  }
+}
