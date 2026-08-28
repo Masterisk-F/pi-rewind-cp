@@ -2,8 +2,6 @@ import { describe, it, expect } from "bun:test";
 import {
   getTreeEventRecord,
   isTreeEntryRecord,
-  isCheckpointCustomEntry,
-  findEntryById,
   buildBranchToEntry,
 } from "../src/utils/tree-entry";
 
@@ -32,22 +30,6 @@ describe("isTreeEntryRecord", () => {
   it("returns false for non-records or without id", () => {
     expect(isTreeEntryRecord(null)).toBe(false);
     expect(isTreeEntryRecord({ other: 1 })).toBe(false);
-  });
-});
-
-describe("isCheckpointCustomEntry", () => {
-  it("identifies checkpoint custom entries", () => {
-    expect(isCheckpointCustomEntry({ type: "custom", customType: "pi-checkpoint" })).toBe(true);
-    expect(isCheckpointCustomEntry({ type: "custom", customType: "other" })).toBe(false);
-    expect(isCheckpointCustomEntry({ type: "message" })).toBe(false);
-  });
-});
-
-describe("findEntryById", () => {
-  it("finds entry by id", () => {
-    const entries = [{ id: "1", val: "a" }, { id: "2", val: "b" }];
-    expect(findEntryById(entries, "2")).toEqual({ id: "2", val: "b" });
-    expect(findEntryById(entries, "3")).toBeUndefined();
   });
 });
 

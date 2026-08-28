@@ -3,7 +3,6 @@ import {
   getBranchCheckpointEntries,
   findLatestBranchCheckpoint,
   resolveTreeNavigation,
-  findCheckpointForEntryId,
 } from "../src/utils/branch-checkpoints";
 
 describe("getBranchCheckpointEntries", () => {
@@ -86,16 +85,5 @@ describe("resolveTreeNavigation", () => {
     const branch = [{ id: "u1" }, { id: "tool1" }, { id: "u2" }, { id: "tool2" }];
     const plan = resolveTreeNavigation(entries, branch, branch);
     expect(plan).toEqual({});
-  });
-});
-
-describe("findCheckpointForEntryId", () => {
-  it("finds checkpoint by toolEntryId or userEntryId", () => {
-    const entries = [
-      { type: "custom", customType: "pi-checkpoint", data: { v: 3, kind: "checkpoint", turnId: "t1", userEntryId: "u1", toolEntryId: "tool1", seedId: 1, prompt: "p1", fileCount: 0, fileChanges: [], createdAt: "2024-01-01T00:00:00Z" } },
-    ];
-    expect(findCheckpointForEntryId(entries, "tool1")?.seedId).toBe(1);
-    expect(findCheckpointForEntryId(entries, "u1")?.seedId).toBe(1);
-    expect(findCheckpointForEntryId(entries, "nonexistent")).toBeUndefined();
   });
 });

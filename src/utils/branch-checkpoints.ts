@@ -42,7 +42,7 @@ export function resolveTreeNavigation(
   const oldLatest = oldCps.at(-1);
   const targetLatest = targetCps.at(-1);
 
-  if (oldLatest?.seedId === targetLatest?.seedId && oldLatest !== undefined) {
+  if (oldLatest && targetLatest && oldLatest.seedId === targetLatest.seedId) {
     return {};
   }
 
@@ -69,15 +69,6 @@ export function resolveTreeNavigation(
   }
 
   return plan;
-}
-
-/** Find a checkpoint for a specific entry ID (either toolEntryId or userEntryId). */
-export function findCheckpointForEntryId(
-  entries: readonly unknown[],
-  entryId: string,
-): CheckpointEntry | undefined {
-  const all = getCheckpointEntries(entries as unknown[]);
-  return all.find((cp) => cp.toolEntryId === entryId || cp.userEntryId === entryId);
 }
 
 /**

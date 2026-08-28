@@ -40,16 +40,6 @@ export function isTreeEntryRecord(value: unknown): value is TreeEntryRecord {
   return isRecord(value) && typeof value.id === "string";
 }
 
-/** Check if an entry is a custom checkpoint entry. */
-export function isCheckpointCustomEntry(value: unknown): boolean {
-  return isRecord(value) && value.type === "custom" && value.customType === "pi-checkpoint";
-}
-
-/** Find an entry by its ID. */
-export function findEntryById(entries: readonly unknown[], entryId: string): TreeEntryRecord | undefined {
-  return entries.find((entry): entry is TreeEntryRecord => isTreeEntryRecord(entry) && entry.id === entryId);
-}
-
 /**
  * Build the sequence of entries from the root to the given leafId (in root-to-leaf order).
  */
