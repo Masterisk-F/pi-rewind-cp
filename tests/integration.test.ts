@@ -190,12 +190,92 @@ describe("event cycle simulation", () => {
     // Undo to seed 1 (pre-turn-1 state = nothing exists)
     await sm.undoToSeed(seedsDir, 1, cwd);
 
-    // Undo desc: seed 3 (x.ts=v2, y.ts=v2)
-    //           seed 2 (x.ts=v1, y.ts.deleted)
-    //           seed 1 (x.ts.deleted, y.ts.deleted) ← now included with >=
-    // Final: both files deleted (pre-turn-1 state)
-
     await expect(readFile(path.join(cwd, "x.ts"))).rejects.toThrow();
     await expect(readFile(path.join(cwd, "y.ts"))).rejects.toThrow();
+  });
+
+  it("same-branch undo then redo: forward replay restores intermediate and latest states", async () => {
+    const base = await testDir();
+    const cwd = path.join(base, "cwd");
+    const seedsDir = path.join(base, "seeds");
+    const sm = new SnapshotManager();
+
+    await mkdir(cwd, { recursive: true });
+
+    // Turn 1: create x.ts = "v1"
+    await simulateTurn(cwd, sm, seedsDir, 1, [
+      { relPath: "x.ts", preWrite: null, postWrite: "v1\n" },
+    ]);
+
+    // Turn 2: update x.ts = "v2", create y.ts = "y1"
+    await simulateTurn(cwd, sm, seedsDir, 2, [
+      { relPath: "x.ts", preWrite: "v1\n", postWrite: "v2\n" },
+      { relPath: "y.ts", preWrite: null, postWrite: "y1\n" },
+    ]);
+
+    // Turn 3: update x.ts = "v3", update y.ts = "y2"
+    await simulateTurn(cwd, sm, seedsDir, 3, [
+      { relPath: "x.ts", preWrite: "v2\n", postWrite: "v3\n" },
+      { relPath: "y.ts", preWrite: "y1\n", postWrite: "y2\n" },
+    ]);
+
+    // Undo from 3 down to seed 2 (undo seed 3 and 2 -> back to seed 1 state)
+    await sm.undoToSeed(seedsDir, 2, cwd);
+    expect(await readFile(path.join(cwd, "x.ts"), "utf8")).toBe("v1\n");
+    await expect(readFile(path.join(cwd, "y.ts"))).rejects.toThrow();
+
+    // Redo seed 2 (forward to turn 2 state)
+    await sm.redoFromSeed(seedsDir, 2, 2, cwd);
+    expect(await readFile(path.join(cwd, "x.ts"), "utf8")).toBe("v2\n");
+    expect(await readFile(path.join(cwd, "y.ts"), "utf8")).toBe("y1\n");
+
+    // Redo seed 3 (forward to turn 3 state)
+    await sm.redoFromSeed(seedsDir, 3, 3, cwd);
+    expect(await readFile(path.join(cwd, "x.ts"), "utf8")).toBe("v3\n");
+    expect(await readFile(path.join(cwd, "y.ts"), "utf8")).toBe("y2\n");
+  });
+
+  it("cross-branch navigation: undo branch A and redo branch B", async () => {
+    const base = await testDir();
+    const cwd = path.join(base, "cwd");
+    const seedsDir = path.join(base, "seeds");
+    const sm = new SnapshotManager();
+
+    await mkdir(cwd, { recursive: true });
+
+    // Turn 1 (Common ancestor): create shared.ts = "initial\n"
+    await simulateTurn(cwd, sm, seedsDir, 1, [
+      { relPath: "shared.ts", preWrite: null, postWrite: "initial\n" },
+    ]);
+
+    // Turn 2 (Branch A): create branchA.ts = "A\n"
+    await simulateTurn(cwd, sm, seedsDir, 2, [
+      { relPath: "branchA.ts", preWrite: null, postWrite: "A\n" },
+    ]);
+
+    // Undo seed 2 (back to common ancestor state) to simulate branch switch
+    await sm.undoToSeed(seedsDir, 2, cwd);
+    expect(await readFile(path.join(cwd, "shared.ts"), "utf8")).toBe("initial\n");
+    await expect(readFile(path.join(cwd, "branchA.ts"))).rejects.toThrow();
+
+    // Turn 3 (Branch B): create branchB.ts = "B\n"
+    await simulateTurn(cwd, sm, seedsDir, 3, [
+      { relPath: "branchB.ts", preWrite: null, postWrite: "B\n" },
+    ]);
+
+    // Currently at Branch B: shared.ts and branchB.ts exist
+    expect(await readFile(path.join(cwd, "shared.ts"), "utf8")).toBe("initial\n");
+    expect(await readFile(path.join(cwd, "branchB.ts"), "utf8")).toBe("B\n");
+    await expect(readFile(path.join(cwd, "branchA.ts"))).rejects.toThrow();
+
+    // Navigate back to Branch A:
+    // 1. Undo Branch B (seed 3)
+    await sm.undoToSeed(seedsDir, 3, cwd);
+    await expect(readFile(path.join(cwd, "branchB.ts"))).rejects.toThrow();
+
+    // 2. Redo Branch A (seed 2)
+    await sm.redoFromSeed(seedsDir, 2, 2, cwd);
+    expect(await readFile(path.join(cwd, "branchA.ts"), "utf8")).toBe("A\n");
+    expect(await readFile(path.join(cwd, "shared.ts"), "utf8")).toBe("initial\n");
   });
 });

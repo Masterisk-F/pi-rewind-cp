@@ -1,5 +1,11 @@
 import { describe, it, expect } from "bun:test";
-import { getTreeEventRecord, toTreeEntryRecords } from "../src/utils/tree-entry";
+import {
+  getTreeEventRecord,
+  isTreeEntryRecord,
+  isCheckpointCustomEntry,
+  findEntryById,
+  buildBranchToEntry,
+} from "../src/utils/tree-entry";
 
 describe("getTreeEventRecord", () => {
   it("extracts tree event from simple event", () => {
@@ -18,9 +24,46 @@ describe("getTreeEventRecord", () => {
   });
 });
 
-describe("toTreeEntryRecords", () => {
-  it("filters entries with IDs", () => {
-    const result = toTreeEntryRecords([{ id: "1" }, { noId: true }, { id: "2" }]);
-    expect(result).toHaveLength(2);
+describe("isTreeEntryRecord", () => {
+  it("returns true for object with id", () => {
+    expect(isTreeEntryRecord({ id: "e1" })).toBe(true);
+    expect(isTreeEntryRecord({ id: "e1", parentId: null })).toBe(true);
+  });
+  it("returns false for non-records or without id", () => {
+    expect(isTreeEntryRecord(null)).toBe(false);
+    expect(isTreeEntryRecord({ other: 1 })).toBe(false);
+  });
+});
+
+describe("isCheckpointCustomEntry", () => {
+  it("identifies checkpoint custom entries", () => {
+    expect(isCheckpointCustomEntry({ type: "custom", customType: "pi-checkpoint" })).toBe(true);
+    expect(isCheckpointCustomEntry({ type: "custom", customType: "other" })).toBe(false);
+    expect(isCheckpointCustomEntry({ type: "message" })).toBe(false);
+  });
+});
+
+describe("findEntryById", () => {
+  it("finds entry by id", () => {
+    const entries = [{ id: "1", val: "a" }, { id: "2", val: "b" }];
+    expect(findEntryById(entries, "2")).toEqual({ id: "2", val: "b" });
+    expect(findEntryById(entries, "3")).toBeUndefined();
+  });
+});
+
+describe("buildBranchToEntry", () => {
+  it("builds root-to-leaf path correctly", () => {
+    const entries = [
+      { id: "root", parentId: null },
+      { id: "child1", parentId: "root" },
+      { id: "child2", parentId: "child1" },
+      { id: "fork1", parentId: "root" },
+    ];
+    const branch = buildBranchToEntry(entries, "child2");
+    expect(branch.map((e) => e.id)).toEqual(["root", "child1", "child2"]);
+  });
+
+  it("handles empty or missing entry gracefully", () => {
+    expect(buildBranchToEntry([], "missing")).toEqual([]);
   });
 });

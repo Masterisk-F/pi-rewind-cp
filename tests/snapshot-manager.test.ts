@@ -248,8 +248,58 @@ describe("SnapshotManager", () => {
     });
   });
 
+  describe("redoFromSeed", () => {
+    it("applies post-write files in ascending order (redo)", async () => {
+      const base = await testDir();
+      const seedsDir = path.join(base, "seeds");
+      const cwd = path.join(base, "cwd");
+      await mkdir(cwd, { recursive: true });
+
+      // Seed 1 post: creates a.txt = "v1"
+      const seed1Post = path.join(seedsDir, "1", "post");
+      await mkdir(seed1Post, { recursive: true });
+      await writeFile(path.join(seed1Post, "a.txt"), "v1");
+
+      // Seed 2 post: updates a.txt = "v2", creates b.txt = "b1"
+      const seed2Post = path.join(seedsDir, "2", "post");
+      await mkdir(seed2Post, { recursive: true });
+      await writeFile(path.join(seed2Post, "a.txt"), "v2");
+      await writeFile(path.join(seed2Post, "b.txt"), "b1");
+
+      const sm = new SnapshotManager();
+
+      // Redo seed 1
+      await sm.redoFromSeed(seedsDir, 1, 1, cwd);
+      expect(await readFile(path.join(cwd, "a.txt"), "utf8")).toBe("v1");
+      await expect(readFile(path.join(cwd, "b.txt"))).rejects.toThrow();
+
+      // Redo seed 1 to 2
+      await sm.redoFromSeed(seedsDir, 1, 2, cwd);
+      expect(await readFile(path.join(cwd, "a.txt"), "utf8")).toBe("v2");
+      expect(await readFile(path.join(cwd, "b.txt"), "utf8")).toBe("b1");
+    });
+
+    it("handles .deleted markers in post/ directory by removing files", async () => {
+      const base = await testDir();
+      const seedsDir = path.join(base, "seeds");
+      const cwd = path.join(base, "cwd");
+      await mkdir(cwd, { recursive: true });
+      await writeFile(path.join(cwd, "remove.txt"), "existing");
+
+      // Seed 1 post: has remove.txt.deleted
+      const seed1Post = path.join(seedsDir, "1", "post");
+      await mkdir(seed1Post, { recursive: true });
+      await writeFile(path.join(seed1Post, "remove.txt.deleted"), "");
+
+      const sm = new SnapshotManager();
+      await sm.redoFromSeed(seedsDir, 1, 1, cwd);
+
+      await expect(readFile(path.join(cwd, "remove.txt"))).rejects.toThrow();
+    });
+  });
+
   describe("finalizeTurn", () => {
-    it("processes .tmp/ files, moves to seeds/, returns FileChange[]", async () => {
+    it("processes .tmp/ files, moves to seeds/, saves post/ version, returns FileChange[]", async () => {
       const base = await testDir();
       const seedsDir = path.join(base, "seeds");
       const tmpDir = path.join(base, ".tmp");
@@ -271,12 +321,19 @@ describe("SnapshotManager", () => {
       expect(changes[0]!.added).toBe(1);
       expect(changes[0]!.removed).toBe(0);
 
-      // seeds/<seedId>/ should contain foo.ts
+      // seeds/<seedId>/ should contain foo.ts (pre-write)
       const seedContent = await readFile(
         path.join(seedsDir, String(seedId), "foo.ts"),
         "utf8",
       );
       expect(seedContent).toBe("before edit");
+
+      // seeds/<seedId>/post/ should contain foo.ts (post-write)
+      const postContent = await readFile(
+        path.join(seedsDir, String(seedId), "post", "foo.ts"),
+        "utf8",
+      );
+      expect(postContent).toBe("after edit\nnew line\n");
 
       // .tmp/ should be gone
       await expect(readdir(tmpDir)).rejects.toThrow();

@@ -6,7 +6,6 @@ export interface CheckpointConfig {
   restoreOnFork: boolean;
   restoreOnClone: boolean;
   restoreOnResume: boolean;
-  restoreOnTree: "ask" | "always" | "never";
   defaultSummaryInstructions: string;
   exclude: string[];
   include: string[];
@@ -77,11 +76,6 @@ function resolveRestoreFlag(record: Record<string, unknown>, key: string): boole
   return getBooleanField(record, key);
 }
 
-function resolveRestoreOnTree(value: unknown): "ask" | "always" | "never" {
-  if (value === "always" || value === "never") return value;
-  return "ask";
-}
-
 function resolveMaxFileMB(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
   return value;
@@ -93,7 +87,6 @@ const defaultConfig: CheckpointConfig = {
   restoreOnFork: false,
   restoreOnClone: false,
   restoreOnResume: false,
-  restoreOnTree: "ask",
   defaultSummaryInstructions: "",
   exclude: [...DEFAULT_EXCLUDE_PATTERNS],
   include: [],
@@ -113,7 +106,6 @@ export function loadConfig(settings: Record<string, unknown>): CheckpointConfig 
     restoreOnFork: resolveRestoreFlag(checkpoint, "restoreOnFork") ?? defaultConfig.restoreOnFork,
     restoreOnClone: resolveRestoreFlag(checkpoint, "restoreOnClone") ?? defaultConfig.restoreOnClone,
     restoreOnResume: resolveRestoreFlag(checkpoint, "restoreOnResume") ?? defaultConfig.restoreOnResume,
-    restoreOnTree: resolveRestoreOnTree(checkpoint.restoreOnTree) ?? defaultConfig.restoreOnTree,
     defaultSummaryInstructions: getStringField(checkpoint, "defaultSummaryInstructions") ?? defaultConfig.defaultSummaryInstructions,
     exclude: resolveExcludePatterns(userExclude, userInclude),
     include: userInclude,

@@ -29,7 +29,52 @@ export function getTreeEventRecord(value: unknown): {
   };
 }
 
-/** Filter entries with IDs. */
-export function toTreeEntryRecords(entries: unknown[]): unknown[] {
-  return entries.filter((e) => isRecord(e) && typeof (e as Record<string, unknown>).id === "string");
+export interface TreeEntryRecord {
+  id: string;
+  parentId?: string | null;
+  [key: string]: unknown;
+}
+
+/** Check if an entry is a tree entry with an id. */
+export function isTreeEntryRecord(value: unknown): value is TreeEntryRecord {
+  return isRecord(value) && typeof value.id === "string";
+}
+
+/** Check if an entry is a custom checkpoint entry. */
+export function isCheckpointCustomEntry(value: unknown): boolean {
+  return isRecord(value) && value.type === "custom" && value.customType === "pi-checkpoint";
+}
+
+/** Find an entry by its ID. */
+export function findEntryById(entries: readonly unknown[], entryId: string): TreeEntryRecord | undefined {
+  return entries.find((entry): entry is TreeEntryRecord => isTreeEntryRecord(entry) && entry.id === entryId);
+}
+
+/**
+ * Build the sequence of entries from the root to the given leafId (in root-to-leaf order).
+ */
+export function buildBranchToEntry(
+  entries: readonly unknown[],
+  leafId: string,
+): TreeEntryRecord[] {
+  const byId = new Map<string, TreeEntryRecord>();
+  for (const entry of entries) {
+    if (isTreeEntryRecord(entry)) {
+      byId.set(entry.id, entry);
+    }
+  }
+
+  const branch: TreeEntryRecord[] = [];
+  let currentId: string | undefined = leafId;
+  const seen = new Set<string>();
+
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const current = byId.get(currentId);
+    if (!current) break;
+    branch.push(current);
+    currentId = (typeof current.parentId === "string" ? current.parentId : undefined);
+  }
+
+  return branch.reverse();
 }

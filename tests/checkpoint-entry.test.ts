@@ -34,8 +34,12 @@ describe("filterCheckpointEntries", () => {
     createdAt: "2024-01-01T00:00:00Z",
   };
 
-  it("passes valid checkpoint entry (v=3)", () => {
-    expect(filterCheckpointEntries([valid])).toHaveLength(1);
+  it("passes valid checkpoint entry with toolEntryId", () => {
+    expect(filterCheckpointEntries([{ ...valid, toolEntryId: "tool-entry-1" }])).toHaveLength(1);
+  });
+
+  it("rejects entry with non-string toolEntryId", () => {
+    expect(filterCheckpointEntries([{ ...valid, toolEntryId: 123 as any }])).toHaveLength(0);
   });
 
   it("rejects entry with wrong version (v=2)", () => {

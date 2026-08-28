@@ -6,7 +6,6 @@ describe("loadConfig", () => {
     const c = loadConfig({});
     expect(c.enabled).toBe(true);
     expect(c.autoCheckpoint).toBe(true);
-    expect(c.restoreOnTree).toBe("ask");
     expect(c.exclude).toContain(".git");
     expect(c.exclude).toContain("node_modules/");
   });
@@ -16,13 +15,11 @@ describe("loadConfig", () => {
       "pi-rewind-cow": {
         enabled: false,
         autoCheckpoint: false,
-        restoreOnTree: "never",
         exclude: ["custom/"],
       },
     });
     expect(c.enabled).toBe(false);
     expect(c.autoCheckpoint).toBe(false);
-    expect(c.restoreOnTree).toBe("never");
     expect(c.exclude).toContain("custom/");
     expect(c.exclude).toContain(".git"); // defaults still present
   });
