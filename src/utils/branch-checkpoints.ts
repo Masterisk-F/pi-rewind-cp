@@ -11,10 +11,7 @@ export interface TreeNavigationPlan {
 
 /** Check if a checkpoint entry belongs to a branch. */
 function isCheckpointOnBranch(cp: CheckpointEntry, branchIds: Set<string>): boolean {
-  if (cp.toolEntryId) {
-    return branchIds.has(cp.toolEntryId);
-  }
-  return branchIds.has(cp.userEntryId);
+  return branchIds.has(cp.toolEntryId || cp.userEntryId);
 }
 
 /** Get all checkpoints that belong to the given branch in ascending order. */
@@ -130,15 +127,3 @@ export function getBranchCheckpointEntries(entries: unknown[], branch: unknown[]
   return merged;
 }
 
-/** Find the latest checkpoint on a branch. */
-export function findLatestBranchCheckpoint(entries: unknown[], branch: unknown[]): CheckpointEntry | undefined {
-  let latest: CheckpointEntry | undefined;
-  // Notice we use raw unmerged checkpoints here so internal latest is mathematically correct for restoration limits
-  const branchUserIds = new Set(
-    branch.filter(isUserMessageEntry).map((e) => (e as Record<string, unknown>).id as string),
-  );
-  const rawCheckpoints = getCheckpointEntries(entries).filter((cp) => branchUserIds.has(cp.userEntryId));
-  
-  for (const cp of rawCheckpoints) latest = cp;
-  return latest;
-}
