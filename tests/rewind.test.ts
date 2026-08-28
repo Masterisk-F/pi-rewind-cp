@@ -144,7 +144,7 @@ describe("handleRewind", () => {
     expect(navigated).toBe(false);
   });
 
-  it("calls navigateTree with toolEntryId when selected", async () => {
+  it("calls navigateTree with userEntryId even when toolEntryId is present", async () => {
     let targetId = "";
     await handleRewind({
       entries,
@@ -154,7 +154,7 @@ describe("handleRewind", () => {
         targetId = id;
       },
     });
-    expect(targetId).toBe("tool1");
+    expect(targetId).toBe("u1");
   });
 
   it("calls navigateTree with userEntryId if toolEntryId is absent", async () => {
@@ -185,6 +185,26 @@ describe("handleRewind", () => {
       },
     });
     expect(targetId).toBe("u1");
+  });
+
+  it("ensures navigation target is semantically a user message entry on branch", async () => {
+    let navigatedId = "";
+    await handleRewind({
+      entries,
+      branch,
+      select: async (_title, options) => options[0],
+      navigateTree: async (id) => {
+        navigatedId = id;
+      },
+    });
+
+    const targetEntry = branch.find(
+      (e) => (e as Record<string, unknown>).id === navigatedId,
+    ) as Record<string, unknown> | undefined;
+
+    expect(targetEntry).toBeDefined();
+    expect(targetEntry?.type).toBe("message");
+    expect((targetEntry?.message as Record<string, unknown>)?.role).toBe("user");
   });
 
   it("notifies error when navigateTree throws", async () => {

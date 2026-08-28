@@ -54,7 +54,7 @@ export async function handleRewind(options: RewindOptions): Promise<void> {
   const targetCp = cps[items.indexOf(selected)];
   if (!targetCp) return;
 
-  const targetEntryId = targetCp.toolEntryId ?? targetCp.userEntryId;
+  const targetEntryId = targetCp.userEntryId;
 
   try {
     await options.navigateTree(targetEntryId);

@@ -352,7 +352,7 @@ describe("event cycle simulation", () => {
     await handleRewind({
       entries,
       branch,
-      select: async (_title, options) => options[0], // selects turn 1 checkpoint (tool1)
+      select: async (_title, options) => options[0], // selects turn 1 checkpoint (u1)
       navigateTree: async (targetId) => {
         navigatedEntryId = targetId;
 
@@ -369,11 +369,11 @@ describe("event cycle simulation", () => {
       },
     });
 
-    // Verify navigateTree target was tool1
-    expect(navigatedEntryId).toBe("tool1");
+    // Verify navigateTree target was u1 (user message, restoring before turn 1)
+    expect(navigatedEntryId).toBe("u1");
 
-    // Verify workspace files: file2.ts was undone (deleted), file1.ts remains
-    expect(await readFile(path.join(cwd, "file1.ts"), "utf8")).toBe("v1\n");
+    // Verify workspace files: both file1.ts and file2.ts were undone (deleted, state before turn 1)
+    await expect(readFile(path.join(cwd, "file1.ts"))).rejects.toThrow();
     await expect(readFile(path.join(cwd, "file2.ts"))).rejects.toThrow();
   });
 });
