@@ -2,6 +2,9 @@ import { describe, it, expect } from "bun:test";
 import { mkdir, writeFile, readFile, rm, readdir } from "node:fs/promises";
 import path from "node:path";
 import { SnapshotManager } from "../src/snapshot-manager";
+import { handleRewind } from "../src/commands/rewind";
+import { resolveTreeNavigation } from "../src/utils/branch-checkpoints";
+import { buildBranchToEntry } from "../src/utils/tree-entry";
 
 let testId = 0;
 async function testDir() {
@@ -277,5 +280,100 @@ describe("event cycle simulation", () => {
     await sm.redoFromSeed(seedsDir, 2, 2, cwd);
     expect(await readFile(path.join(cwd, "branchA.ts"), "utf8")).toBe("A\n");
     expect(await readFile(path.join(cwd, "shared.ts"), "utf8")).toBe("initial\n");
+  });
+
+  it("rewind command end-to-end: user selects checkpoint -> tree navigation applies file undo", async () => {
+    const base = await testDir();
+    const cwd = path.join(base, "cwd");
+    const seedsDir = path.join(base, "seeds");
+    const sm = new SnapshotManager();
+
+    await mkdir(cwd, { recursive: true });
+
+    // Turn 1: create file1.ts = "v1"
+    await simulateTurn(cwd, sm, seedsDir, 1, [
+      { relPath: "file1.ts", preWrite: null, postWrite: "v1\n" },
+    ]);
+
+    // Turn 2: create file2.ts = "v2"
+    await simulateTurn(cwd, sm, seedsDir, 2, [
+      { relPath: "file2.ts", preWrite: null, postWrite: "v2\n" },
+    ]);
+
+    // Construct session entries and branch
+    const entries = [
+      { id: "u1", parentId: null, type: "message", message: { role: "user", content: "turn 1" } },
+      {
+        type: "custom",
+        customType: "pi-checkpoint",
+        data: {
+          v: 3,
+          kind: "checkpoint",
+          turnId: "t1",
+          userEntryId: "u1",
+          toolEntryId: "tool1",
+          seedId: 1,
+          prompt: "turn 1",
+          fileCount: 1,
+          fileChanges: [{ path: "file1.ts", added: 1, removed: 0 }],
+          createdAt: "2024-01-01T00:00:00Z",
+        },
+      },
+      { id: "tool1", parentId: "u1", type: "message", message: { role: "toolResult" } },
+      { id: "u2", parentId: "tool1", type: "message", message: { role: "user", content: "turn 2" } },
+      {
+        type: "custom",
+        customType: "pi-checkpoint",
+        data: {
+          v: 3,
+          kind: "checkpoint",
+          turnId: "t2",
+          userEntryId: "u2",
+          toolEntryId: "tool2",
+          seedId: 2,
+          prompt: "turn 2",
+          fileCount: 1,
+          fileChanges: [{ path: "file2.ts", added: 1, removed: 0 }],
+          createdAt: "2024-01-01T00:00:01Z",
+        },
+      },
+      { id: "tool2", parentId: "u2", type: "message", message: { role: "toolResult" } },
+    ];
+
+    const branch = buildBranchToEntry(entries, "tool2");
+    expect(branch.map((e) => e.id)).toEqual(["u1", "tool1", "u2", "tool2"]);
+
+    // Currently both files exist
+    expect(await readFile(path.join(cwd, "file1.ts"), "utf8")).toBe("v1\n");
+    expect(await readFile(path.join(cwd, "file2.ts"), "utf8")).toBe("v2\n");
+
+    // Execute handleRewind with user choosing first checkpoint (turn 1)
+    let navigatedEntryId = "";
+    await handleRewind({
+      entries,
+      branch,
+      select: async (_title, options) => options[0], // selects turn 1 checkpoint (tool1)
+      navigateTree: async (targetId) => {
+        navigatedEntryId = targetId;
+
+        // Simulate session_tree hook execution
+        const targetBranch = buildBranchToEntry(entries, targetId);
+        const plan = resolveTreeNavigation(entries, branch, targetBranch);
+
+        if (plan.undoTargetSeedId !== undefined) {
+          await sm.undoToSeed(seedsDir, plan.undoTargetSeedId, cwd);
+        }
+        if (plan.redoStartSeedId !== undefined && plan.redoEndSeedId !== undefined) {
+          await sm.redoFromSeed(seedsDir, plan.redoStartSeedId, plan.redoEndSeedId, cwd);
+        }
+      },
+    });
+
+    // Verify navigateTree target was tool1
+    expect(navigatedEntryId).toBe("tool1");
+
+    // Verify workspace files: file2.ts was undone (deleted), file1.ts remains
+    expect(await readFile(path.join(cwd, "file1.ts"), "utf8")).toBe("v1\n");
+    await expect(readFile(path.join(cwd, "file2.ts"))).rejects.toThrow();
   });
 });
