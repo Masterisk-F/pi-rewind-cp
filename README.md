@@ -14,11 +14,11 @@ Claude Code's rewind does not have this problem. It only tracks the files that t
 
 ## Features
 
-- **Per-file incremental saves** — only changed files are snapshot per turn
+- **Per-file incremental saves** — only changed files are snapshot per tool call
 - **`--reflink=auto`** — uses CoW reflink on btrfs/XFS, falls back to regular copy on ext4/tmpfs
 - **No git dependency** — pure filesystem operations
 - **No safety snapshots** — per-file undo is inherently safe (no partial failure)
-- **Linear undo** — restore works on linear checkpoint history (tree branching not supported)
+- **Tree navigation support** — file state syncs automatically when navigating the session tree (`/tree` or `/rewind`) with forward/backward replay
 - **/checkpoint** — inspect stored checkpoint sessions
 
 ## Requirements
@@ -46,52 +46,21 @@ The extension activates automatically after Pi starts. It captures per-file snap
 
 | Command | Description |
 |---------|-------------|
-| `/rewind` | Show checkpoint list and choose restore mode |
-| `/checkpoint` | List checkpoint sessions |
+| `/rewind` | Show checkpoint list and rewind files and conversation to the selected turn |
+| `/checkpoint` | List stored checkpoint sessions |
 
-### Restore modes
-
-- **Restore code and conversation** — roll both workspace files and conversation to the selected checkpoint
-- **Restore conversation** — revisit an earlier idea without touching files
-- **Restore code** — restore files while keeping the current conversation position
-
-## Configuration
-
-Configure via `~/.pi/agent/settings.json` or `.pi/settings.json`:
-
-```json
-{
-  "pi-rewind-cp": {
-    "enabled": true,
-    "autoCheckpoint": true,
-    "restoreOnFork": false,
-    "restoreOnClone": false,
-    "restoreOnResume": false,
-    "exclude": ["tmp/generated/**"],
-    "include": ["tmp/generated/keep-me.txt"],
-    "maxFileMB": 25
-  }
-}
-```
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `enabled` | `true` | Enable checkpoint capture |
-| `autoCheckpoint` | `true` | Auto-capture snapshots per turn |
-| `restoreOnFork` | `false` | Restore files on session fork |
-| `restoreOnClone` | `false` | Restore files on session clone |
-| `restoreOnResume` | `false` | Restore files on session resume |
-| `maxFileMB` | unset | Skip files larger than this MB when snapshotting |
+Running `/rewind` presents a list of previous user turns with their respective file changes. Selecting a checkpoint navigates the conversation tree to that turn and restores the workspace files accordingly.
 
 ## Storage
 
 Checkpoints are stored in `~/.pi/agent/pi-rewind-cp/seeds/<sessionId>/`.
 
-Each seed directory contains only the files that were modified during that turn, preserving their pre-write state. Restore replays seeds in descending order.
+Each seed directory contains only the files that were modified during that tool call:
+- Pre-write versions (at the root of each seed) are replayed in descending order for undo.
+- Post-write versions (in the `post/` subdirectory) are replayed in ascending order for redo during tree navigation.
 
 ## Limitations
 
-- **Tree navigation (`/tree`) file sync is not supported.** Per-file undo relies on linear checkpoint history and cannot correctly undo across branching timelines.
 - **Does not interoperate** with `@ayulab/pi-rewind`'s git-based checkpoints.
 - **bash tool changes are not tracked.** Only write/edit tool calls trigger pre-write snapshots.
 

@@ -1,13 +1,13 @@
 import path from "node:path";
 import os from "node:os";
 
-const LOCK_DIR_NAME = ".pi-rewind-cow-lock";
+const LOCK_DIR_NAME = ".pi-rewind-cp-lock";
 
 const SESSIONS_ROOT_DIR = "seeds";
 
 /** Root directory for all session checkpoint seeds. */
 export function getCheckpointRoot(): string {
-  return path.join(os.homedir(), ".pi", "agent", "pi-rewind-cow", SESSIONS_ROOT_DIR);
+  return path.join(os.homedir(), ".pi", "agent", "pi-rewind-cp", SESSIONS_ROOT_DIR);
 }
 
 /** Resolve the session directory for a given session file. */

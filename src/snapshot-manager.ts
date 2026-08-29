@@ -295,7 +295,7 @@ async function walkDir(dir: string, excludeDirs: string[] = []): Promise<string[
       continue;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith(".pi-rewind-cow-lock")) continue;
+      if (entry.name.startsWith(".pi-rewind-cp-lock")) continue;
       if (entry.isDirectory() && excludeSet.has(entry.name) && current === dir) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {

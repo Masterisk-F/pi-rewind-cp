@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { acquire, withDirLock } from "../src/lock";
 
-const TEST_DIR = path.join(os.tmpdir(), "pi-rewind-cow-lock-test");
+const TEST_DIR = path.join(os.tmpdir(), "pi-rewind-cp-lock-test");
 
 async function clean() {
   await rm(TEST_DIR, { recursive: true, force: true });
@@ -66,6 +66,6 @@ describe("withDirLock", () => {
       // expected
     }
     // should be able to acquire again
-    await acquire(path.join(TEST_DIR, ".pi-rewind-cow-lock"), 1000);
+    await acquire(path.join(TEST_DIR, ".pi-rewind-cp-lock"), 1000);
   });
 });

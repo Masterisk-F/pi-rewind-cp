@@ -6,7 +6,7 @@ import type { FileChange } from "../src/diff-parser";
 
 let testId = 0;
 async function testDir() {
-  const d = path.join("/tmp", `test-pi-rewind-cow-${++testId}`);
+  const d = path.join("/tmp", `test-pi-rewind-cp-${++testId}`);
   await rm(d, { recursive: true, force: true });
   await mkdir(d, { recursive: true });
   return d;

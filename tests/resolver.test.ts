@@ -12,10 +12,10 @@ import {
 describe("resolver", () => {
   const sessionFile = "/home/tatu/.pi/agent/sessions/some-session-id.jsonl";
 
-  it("getCheckpointRoot returns pi-rewind-cow directory", () => {
+  it("getCheckpointRoot returns pi-rewind-cp directory", () => {
     const root = getCheckpointRoot();
     expect(root).toContain(".pi");
-    expect(root).toContain("pi-rewind-cow");
+    expect(root).toContain("pi-rewind-cp");
     expect(root).toContain("seeds");
   });
 
@@ -40,7 +40,7 @@ describe("resolver", () => {
   it("getLockDir returns lock dir under session dir", () => {
     const sessionDir = getSessionDir(sessionFile);
     const lockDir = getLockDir(sessionDir);
-    expect(lockDir).toBe(path.join(sessionDir, ".pi-rewind-cow-lock"));
+    expect(lockDir).toBe(path.join(sessionDir, ".pi-rewind-cp-lock"));
   });
 
   it("getTmpDir returns .tmp under session dir", () => {

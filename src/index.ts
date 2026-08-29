@@ -1,5 +1,5 @@
 /**
- * pi-rewind-cow — CoW reflink-based checkpoint extension for Pi.
+ * pi-rewind-cp — CoW reflink-based checkpoint extension for Pi.
  *
  * Per-file undo/redo by hooking write/edit tool calls to save pre-write and post-write states.
  * Registers `/rewind` and `/checkpoint` commands.
@@ -128,7 +128,7 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
     const sessionFile = ctx.sessionManager.getSessionFile() ?? "";
     const sessionId = ctx.sessionManager.getSessionId();
     sessionFiles.set(sessionId, sessionFile);
-    const config = loadConfig({ "pi-rewind-cow": {} });
+    const config = loadConfig({ "pi-rewind-cp": {} });
     sessionConfigs.set(sessionId, config);
     sessionCwds.set(sessionId, ctx.cwd);
 
