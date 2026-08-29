@@ -2,8 +2,9 @@ import { describe, it, expect } from "bun:test";
 import { mkdir, writeFile, readFile, rm, readdir } from "node:fs/promises";
 import path from "node:path";
 import { SnapshotManager } from "../src/snapshot-manager";
+import extension from "../src/index";
 import { handleRewind } from "../src/commands/rewind";
-import { resolveTreeNavigation } from "../src/utils/branch-checkpoints";
+import { resolveTreeNavigation, getBranchCheckpointEntries } from "../src/utils/branch-checkpoints";
 import { buildBranchToEntry } from "../src/utils/tree-entry";
 
 let testId = 0;
@@ -375,5 +376,95 @@ describe("event cycle simulation", () => {
     // Verify workspace files: both file1.ts and file2.ts were undone (deleted, state before turn 1)
     await expect(readFile(path.join(cwd, "file1.ts"))).rejects.toThrow();
     await expect(readFile(path.join(cwd, "file2.ts"))).rejects.toThrow();
+  });
+
+  it("conversational turn: extension records zero-change checkpoint at agent_end", async () => {
+    const base = await testDir();
+    const cwd = path.join(base, "cwd");
+    await mkdir(cwd, { recursive: true });
+
+    const appendedEntries: { customType: string; data: any }[] = [];
+    const eventHandlers = new Map<string, (event: any, ctx: any) => Promise<void>>();
+
+    const mockPi = {
+      on: (event: string, handler: any) => {
+        eventHandlers.set(event, handler);
+      },
+      registerCommand: () => {},
+      appendEntry: (customType: string, data: any) => {
+        appendedEntries.push({ customType, data });
+      },
+    };
+
+    extension(mockPi as any);
+
+    const sessionFile = path.join(base, "session.jsonl");
+    const userEntry = { id: "u1", type: "message", message: { role: "user", content: "Hello world" } };
+    const branch = [userEntry];
+    const entries = [userEntry];
+
+    const mockCtx = {
+      cwd,
+      sessionManager: {
+        getSessionFile: () => sessionFile,
+        getSessionId: () => "session-1",
+        getEntries: () => entries,
+        getBranch: () => branch,
+        getLeafId: () => "u1",
+      },
+      ui: {
+        notify: () => {},
+        select: async () => undefined,
+      },
+    };
+
+    // 1. session_start
+    await eventHandlers.get("session_start")?.({} as any, mockCtx);
+
+    // 2. message_start (assistant starts responding)
+    await eventHandlers.get("message_start")?.(
+      { message: { role: "assistant" } },
+      mockCtx,
+    );
+
+    // 3. agent_end (no tool calls executed)
+    await eventHandlers.get("agent_end")?.({}, mockCtx);
+
+    expect(appendedEntries).toHaveLength(1);
+    expect(appendedEntries[0]!.customType).toBe("pi-checkpoint");
+    expect(appendedEntries[0]!.data.fileCount).toBe(0);
+    expect(appendedEntries[0]!.data.fileChanges).toEqual([]);
+    expect(appendedEntries[0]!.data.userEntryId).toBe("u1");
+    expect(appendedEntries[0]!.data.prompt).toBe("Hello world");
+
+    // Verify it appears in /rewind options
+    const fullEntries = [
+      userEntry,
+      { type: "custom", customType: "pi-checkpoint", data: appendedEntries[0]!.data },
+    ];
+    const cps = getBranchCheckpointEntries(fullEntries, branch);
+    expect(cps).toHaveLength(1);
+    expect(cps[0]!.fileCount).toBe(0);
+
+    let selectedTitle = "";
+    let selectedOptions: string[] = [];
+    let navigatedId = "";
+
+    await handleRewind({
+      entries: fullEntries,
+      branch,
+      select: async (title, options) => {
+        selectedTitle = title;
+        selectedOptions = options;
+        return options[0];
+      },
+      navigateTree: async (id) => {
+        navigatedId = id;
+      },
+    });
+
+    expect(selectedTitle).toBe("Rewind to checkpoint:");
+    expect(selectedOptions[0]).toContain("No code changes");
+    expect(navigatedId).toBe("u1");
   });
 });

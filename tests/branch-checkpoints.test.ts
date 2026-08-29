@@ -85,4 +85,16 @@ describe("resolveTreeNavigation", () => {
     const plan = resolveTreeNavigation(entries, branch, branch);
     expect(plan).toEqual({});
   });
+
+  it("handles conversational checkpoints without toolEntryId", () => {
+    const mixedEntries = [
+      { type: "custom", customType: "pi-checkpoint", data: { v: 3, kind: "checkpoint", turnId: "t1", userEntryId: "u1", seedId: 1, prompt: "chat 1", fileCount: 0, fileChanges: [], createdAt: "2024-01-01T00:00:00Z" } },
+      { type: "custom", customType: "pi-checkpoint", data: { v: 3, kind: "checkpoint", turnId: "t2", userEntryId: "u2", seedId: 2, prompt: "chat 2", fileCount: 0, fileChanges: [], createdAt: "2024-01-01T00:00:01Z" } },
+    ];
+    const oldBranch = [{ id: "u1" }, { id: "a1" }, { id: "u2" }, { id: "a2" }];
+    const targetBranch = [{ id: "u1" }, { id: "a1" }];
+
+    const plan = resolveTreeNavigation(mixedEntries, oldBranch, targetBranch);
+    expect(plan.undoTargetSeedId).toBe(2);
+  });
 });

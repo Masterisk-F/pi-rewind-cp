@@ -11,7 +11,10 @@ export interface TreeNavigationPlan {
 
 /** Check if a checkpoint entry belongs to a branch. */
 function isCheckpointOnBranch(cp: CheckpointEntry, branchIds: Set<string>): boolean {
-  return branchIds.has(cp.toolEntryId || cp.userEntryId);
+  if (cp.toolEntryId) {
+    return branchIds.has(cp.toolEntryId);
+  }
+  return branchIds.has(cp.userEntryId);
 }
 
 /** Get all checkpoints that belong to the given branch in ascending order. */

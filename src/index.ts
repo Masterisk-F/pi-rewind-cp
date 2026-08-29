@@ -48,6 +48,7 @@ export interface PendingTurn {
   prompt: string;
   seedId: number;
   savedFiles: Set<string>;
+  hasCheckpoint?: boolean;
 }
 
 /**
@@ -259,6 +260,7 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
         turnId: crypto.randomUUID(),
         seedId: nextSeedId,
         savedFiles: new Set(),
+        hasCheckpoint: true,
       });
     });
   });
@@ -279,6 +281,8 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
       if (pending.savedFiles.size > 0) {
         const toolEntryId = ctx.sessionManager.getLeafId() ?? undefined;
         await finalizePendingTurn(sm, pending, sessionId, toolEntryId);
+      } else if (!pending.hasCheckpoint && pending.userEntryId) {
+        await finalizePendingTurn(sm, pending, sessionId, undefined);
       }
       pendingTurns.delete(sessionId);
     });
@@ -303,24 +307,22 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
         changes = await sm.finalizeTurn(tmpDir, seedsDir, pending.seedId, sessionCwds.getOrUndefined(sessionId) ?? "");
       }
 
-      if (changes.length > 0) {
-        pi.appendEntry("pi-checkpoint", {
-          v: 3,
-          kind: "checkpoint",
-          turnId: pending.turnId,
-          userEntryId: pending.userEntryId,
-          toolEntryId,
-          seedId: pending.seedId,
-          prompt: pending.prompt,
-          fileCount: changes.length,
-          fileChanges: changes,
-          createdAt: new Date().toISOString(),
-        });
+      pi.appendEntry("pi-checkpoint", {
+        v: 3,
+        kind: "checkpoint",
+        turnId: pending.turnId,
+        userEntryId: pending.userEntryId,
+        toolEntryId,
+        seedId: pending.seedId,
+        prompt: pending.prompt,
+        fileCount: changes.length,
+        fileChanges: changes,
+        createdAt: new Date().toISOString(),
+      });
 
-        if (sessionFile) {
-          const cwd = sessionCwds.getOrUndefined(sessionId) ?? "";
-          await syncManifest(sessionFile, sessionId, cwd, [], pending.prompt);
-        }
+      if (sessionFile) {
+        const cwd = sessionCwds.getOrUndefined(sessionId) ?? "";
+        await syncManifest(sessionFile, sessionId, cwd, [], pending.prompt);
       }
     } catch (err) {
       // Finalization failed — clean up .tmp/ and continue
@@ -338,6 +340,8 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
       if (!sm) return;
       if (pending.savedFiles.size > 0) {
         await finalizePendingTurn(sm, pending, sessionId);
+      } else if (!pending.hasCheckpoint && pending.userEntryId) {
+        await finalizePendingTurn(sm, pending, sessionId, undefined);
       }
       pendingTurns.delete(sessionId);
     });
