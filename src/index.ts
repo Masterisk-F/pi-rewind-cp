@@ -241,26 +241,43 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
   pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
     if (!isWriteToolResult(event) && !isEditToolResult(event)) return;
 
+    // Resolve the target file for this specific tool result (D-01).
+    const inputPath = (event.input as Record<string, unknown>)?.path;
+    if (typeof inputPath !== "string") return;
+    const filePath = path.resolve(ctx.cwd, inputPath);
+
     const sessionId = ctx.sessionManager.getSessionId();
-    const pending = pendingTurns.getOrUndefined(sessionId);
-    if (!pending || pending.savedFiles.size === 0) return;
+    const toolCallId = event.toolCallId;
 
     await queue.run(sessionId, async () => {
+      // Re-read the latest pending inside the serialized queue (D-02).
+      const pending = pendingTurns.getOrUndefined(sessionId);
+      if (!pending || !pending.savedFiles.has(filePath)) return;
+
       const sm = snapshots.getSnapshot(sessionId);
       if (!sm) return;
 
+      const sessionFile = ctx.sessionManager.getSessionFile() ?? sessionFiles.getOrUndefined(sessionId) ?? "";
+      const seedsDir = getSessionDir(sessionFile);
+      const tmpDir = getTmpDir(seedsDir);
+      const cwd = sessionCwds.getOrUndefined(sessionId) ?? "";
       const toolEntryId = ctx.sessionManager.getLeafId() ?? undefined;
-      await finalizePendingTurn(sm, pending, sessionId, toolEntryId);
+      const seedId = pending.seedId;
 
-      // Prepare for subsequent tool calls within the same turn
-      const nextSeedId = getOrCreateSeedCounter(sessionId);
-      pendingTurns.set(sessionId, {
-        ...pending,
-        turnId: crypto.randomUUID(),
-        seedId: nextSeedId,
-        savedFiles: new Set(),
-        hasCheckpoint: true,
-      });
+      // Finalize only the target file (D-01).
+      const changes = await sm.finalizeFile(tmpDir, seedsDir, seedId, cwd, filePath);
+      pending.savedFiles.delete(filePath);
+
+      appendCheckpointEntry(pending, seedId, toolEntryId, toolCallId, changes);
+
+      if (sessionFile) {
+        await syncManifest(sessionFile, sessionId, cwd, [], pending.prompt);
+      }
+
+      // Allocate a fresh seedId/turnId for the next file's checkpoint.
+      pending.seedId = getOrCreateSeedCounter(sessionId);
+      pending.turnId = crypto.randomUUID();
+      pending.hasCheckpoint = true;
     });
   });
 
@@ -287,6 +304,28 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
     });
   });
 
+  function appendCheckpointEntry(
+    pending: PendingTurn,
+    seedId: number,
+    toolEntryId: string | undefined,
+    toolCallId: string | undefined,
+    changes: { path: string; added: number; removed: number }[],
+  ): void {
+    pi.appendEntry("pi-checkpoint", {
+      v: 3,
+      kind: "checkpoint",
+      turnId: pending.turnId,
+      userEntryId: pending.userEntryId,
+      toolEntryId,
+      toolCallId,
+      seedId,
+      prompt: pending.prompt,
+      fileCount: changes.length,
+      fileChanges: changes,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
   /**
    * Finalize the pending turn: move .tmp/ → seeds/<N>/, append checkpoint entry.
    */
@@ -306,18 +345,7 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
         changes = await sm.finalizeTurn(tmpDir, seedsDir, pending.seedId, sessionCwds.getOrUndefined(sessionId) ?? "");
       }
 
-      pi.appendEntry("pi-checkpoint", {
-        v: 3,
-        kind: "checkpoint",
-        turnId: pending.turnId,
-        userEntryId: pending.userEntryId,
-        toolEntryId,
-        seedId: pending.seedId,
-        prompt: pending.prompt,
-        fileCount: changes.length,
-        fileChanges: changes,
-        createdAt: new Date().toISOString(),
-      });
+      appendCheckpointEntry(pending, pending.seedId, toolEntryId, undefined, changes);
 
       if (sessionFile) {
         const cwd = sessionCwds.getOrUndefined(sessionId) ?? "";

@@ -97,4 +97,41 @@ describe("resolveTreeNavigation", () => {
     const plan = resolveTreeNavigation(mixedEntries, oldBranch, targetBranch);
     expect(plan.undoTargetSeedId).toBe(2);
   });
+
+  it("mid-turn navigation: toolCallId matching distinguishes checkpoints within same turn", () => {
+    // Turn 1: chat (seed 1)
+    // Turn 2: write file A (call_A, seed 2) + write file B (call_B, seed 3) in same turn
+    const sameTurnEntries = [
+      { type: "custom", customType: "pi-checkpoint", data: { v: 3, kind: "checkpoint", turnId: "t1", userEntryId: "u1", seedId: 1, prompt: "chat 1", fileCount: 0, fileChanges: [], createdAt: "2024-01-01T00:00:00Z" } },
+      { type: "custom", customType: "pi-checkpoint", data: { v: 3, kind: "checkpoint", turnId: "t2a", userEntryId: "u2", toolCallId: "call_A", seedId: 2, prompt: "multi write", fileCount: 1, fileChanges: [{ path: "a.txt", added: 1, removed: 0 }], createdAt: "2024-01-01T00:00:01Z" } },
+      { type: "custom", customType: "pi-checkpoint", data: { v: 3, kind: "checkpoint", turnId: "t2b", userEntryId: "u2", toolCallId: "call_B", seedId: 3, prompt: "multi write", fileCount: 1, fileChanges: [{ path: "b.txt", added: 1, removed: 0 }], createdAt: "2024-01-01T00:00:02Z" } },
+    ];
+
+    // Branch currently at the end of turn 2 (both toolResults present)
+    const oldBranch = [
+      { id: "u1" },
+      { id: "a1" },
+      { id: "u2" },
+      { id: "a2" },
+      { id: "trA", type: "message", message: { role: "toolResult", toolCallId: "call_A" } },
+      { id: "trB", type: "message", message: { role: "toolResult", toolCallId: "call_B" } },
+    ];
+
+    // Target branch is at write #1 only (trA is present, trB is not)
+    const targetBranch = [
+      { id: "u1" },
+      { id: "a1" },
+      { id: "u2" },
+      { id: "a2" },
+      { id: "trA", type: "message", message: { role: "toolResult", toolCallId: "call_A" } },
+    ];
+
+    const plan = resolveTreeNavigation(sameTurnEntries, oldBranch, targetBranch);
+
+    // Old branch has seed 1, seed 2, seed 3
+    // Target branch has seed 1, seed 2 (seed 3's toolCallId call_B is NOT on target)
+    // LCA is seed 2. Undo target is seed 3 (only seed 3 / file B is undone, file A / seed 2 stays)
+    expect(plan.undoTargetSeedId).toBe(3);
+    expect(plan.redoStartSeedId).toBeUndefined();
+  });
 });

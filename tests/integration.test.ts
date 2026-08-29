@@ -501,4 +501,97 @@ describe("event cycle simulation", () => {
     await sm.undoToSeed(seedsDir, 1, cwd);
     await expect(readFile(outsideFile)).rejects.toThrow();
   });
+
+  it("parallel writes in one turn: finalized individually per tool_result without duplicate checkpoints or deleted seeds", async () => {
+    const base = await testDir();
+    const cwd = path.join(base, "cwd");
+    await mkdir(cwd, { recursive: true });
+
+    const appendedEntries: { customType: string; data: any }[] = [];
+    const eventHandlers = new Map<string, (event: any, ctx: any) => Promise<void>>();
+
+    const mockPi = {
+      on: (event: string, handler: any) => {
+        eventHandlers.set(event, handler);
+      },
+      registerCommand: () => {},
+      appendEntry: (customType: string, data: any) => {
+        appendedEntries.push({ customType, data });
+      },
+    };
+
+    extension(mockPi as any);
+
+    const sessionFile = path.join(base, "session.jsonl");
+    const userEntry = { id: "u1", type: "message", message: { role: "user", content: "write two files" } };
+    const branch = [userEntry];
+    const entries = [userEntry];
+
+    const mockCtx = {
+      cwd,
+      sessionManager: {
+        getSessionFile: () => sessionFile,
+        getSessionId: () => "session-parallel",
+        getEntries: () => entries,
+        getBranch: () => branch,
+        getLeafId: () => "u1",
+      },
+      ui: {
+        notify: () => {},
+        select: async () => undefined,
+      },
+    };
+
+    // 1. session_start
+    await eventHandlers.get("session_start")?.({} as any, mockCtx);
+
+    // 2. message_start (assistant starts turn)
+    await eventHandlers.get("message_start")?.(
+      { message: { role: "assistant" } },
+      mockCtx,
+    );
+
+    // 3. Two parallel write tool_call events (fired synchronously in prepareToolCall loop)
+    await eventHandlers.get("tool_call")?.(
+      { toolName: "write", toolCallId: "call_t2", input: { path: "test2.txt", content: "two\n" } } as any,
+      mockCtx,
+    );
+    await eventHandlers.get("tool_call")?.(
+      { toolName: "write", toolCallId: "call_t3", input: { path: "test3.txt", content: "three\n" } } as any,
+      mockCtx,
+    );
+
+    // 4. Tools execute and create files on disk
+    await writeFile(path.join(cwd, "test2.txt"), "two\n");
+    await writeFile(path.join(cwd, "test3.txt"), "three\n");
+
+    // 5. Fire both tool_result events concurrently (simulates parallel completion race)
+    const writeResultEvent = (toolCallId: string, pathStr: string) => ({
+      toolName: "write",
+      toolCallId,
+      input: { path: pathStr },
+      content: [{ type: "text", text: "ok" }],
+      details: undefined,
+      isError: false,
+    });
+
+    const p1 = eventHandlers.get("tool_result")!(writeResultEvent("call_t2", "test2.txt") as any, mockCtx);
+    const p2 = eventHandlers.get("tool_result")!(writeResultEvent("call_t3", "test3.txt") as any, mockCtx);
+    await Promise.all([p1, p2]);
+
+    // 6. Verify: exactly 2 distinct checkpoints (1 per file), no empty duplicate
+    const checkpoints = appendedEntries.filter((e) => e.customType === "pi-checkpoint");
+    expect(checkpoints).toHaveLength(2);
+
+    expect(checkpoints[0]!.data.fileCount).toBe(1);
+    expect(checkpoints[0]!.data.fileChanges[0]!.path).toBe("test2.txt");
+    expect(checkpoints[0]!.data.toolCallId).toBe("call_t2");
+
+    expect(checkpoints[1]!.data.fileCount).toBe(1);
+    expect(checkpoints[1]!.data.fileChanges[0]!.path).toBe("test3.txt");
+    expect(checkpoints[1]!.data.toolCallId).toBe("call_t3");
+
+    // Checkpoint seeds are distinct
+    expect(checkpoints[0]!.data.seedId).not.toBe(checkpoints[1]!.data.seedId);
+  });
 });

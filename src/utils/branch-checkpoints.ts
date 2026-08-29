@@ -2,6 +2,7 @@ import { isUserMessageEntry } from "./prompt";
 import { isTreeEntryRecord } from "./tree-entry";
 import { getCheckpointEntries } from "../checkpoint-entry";
 import type { CheckpointEntry, FileChange } from "../checkpoint-entry";
+import { isRecord, isString } from "../guards";
 
 export interface TreeNavigationPlan {
   undoTargetSeedId?: number;
@@ -9,8 +10,23 @@ export interface TreeNavigationPlan {
   redoEndSeedId?: number;
 }
 
+/** Check if a tree entry is a toolResult message with matching toolCallId. */
+function isToolResultWithCallId(value: unknown, toolCallId: string): boolean {
+  if (!isRecord(value)) return false;
+  const msg = value.message;
+  if (!isRecord(msg)) return false;
+  return msg.role === "toolResult" && msg.toolCallId === toolCallId;
+}
+
 /** Check if a checkpoint entry belongs to a branch. */
-function isCheckpointOnBranch(cp: CheckpointEntry, branchIds: Set<string>): boolean {
+function isCheckpointOnBranch(cp: CheckpointEntry, branch: readonly unknown[], branchIds: Set<string>): boolean {
+  // D-04: If toolCallId is present, match against the specific toolResult message entry in branch
+  if (cp.toolCallId) {
+    const matched = branch.some((e) => isToolResultWithCallId(e, cp.toolCallId!));
+    if (matched) return true;
+    // Do NOT fall back to toolEntryId/userEntryId if toolCallId is set but not found on branch
+    return false;
+  }
   if (cp.toolEntryId) {
     return branchIds.has(cp.toolEntryId);
   }
@@ -23,9 +39,9 @@ export function getCheckpointsOnBranch(
   branch: readonly unknown[],
 ): CheckpointEntry[] {
   const branchIds = new Set(
-    branch.map((e) => (isTreeEntryRecord(e) ? e.id : (e as Record<string, unknown>).id as string)),
+    branch.map((e) => (isTreeEntryRecord(e) ? e.id : (e as Record<string, unknown>).id as string)).filter(isString),
   );
-  return getCheckpointEntries(entries as unknown[]).filter((cp) => isCheckpointOnBranch(cp, branchIds));
+  return getCheckpointEntries(entries as unknown[]).filter((cp) => isCheckpointOnBranch(cp, branch, branchIds));
 }
 
 /**
