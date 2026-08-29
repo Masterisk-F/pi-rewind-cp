@@ -108,7 +108,7 @@ export class SnapshotManager {
   /**
    * Apply files from a source directory (undo pre-write or redo post-write) to cwd.
    */
-  private async _applyFiles(sourceDir: string, cwd: string, excludeDirs: string[] = []): Promise<void> {
+  private async _applyFiles(sourceDir: string, _cwd: string = "", excludeDirs: string[] = []): Promise<void> {
     let files: string[];
     try {
       files = await walkDir(sourceDir, excludeDirs);
@@ -120,14 +120,15 @@ export class SnapshotManager {
       const relPath = path.relative(sourceDir, absPath);
 
       if (relPath.endsWith(".deleted")) {
-        const targetPath = path.join(cwd, relPath.slice(0, -".deleted".length));
+        const cleanRel = relPath.slice(0, -".deleted".length);
+        const targetPath = path.resolve("/", cleanRel);
         try {
           await rm(targetPath, { force: true });
         } catch {
           // continue with remaining files
         }
       } else {
-        const targetPath = path.join(cwd, relPath);
+        const targetPath = path.resolve("/", relPath);
         try {
           await mkdir(path.dirname(targetPath), { recursive: true });
           execSync(
@@ -203,35 +204,37 @@ export class SnapshotManager {
       if (relPath.endsWith(".deleted")) {
         // Tombstone marker: file was NEWLY CREATED by the tool
         const actualRel = relPath.slice(0, -".deleted".length);
-        const cwdPath = path.join(cwd, actualRel);
+        const targetPath = path.resolve("/", actualRel);
+        const displayPath = getDisplayPath(targetPath, cwd);
 
         try {
-          await stat(cwdPath);
+          await stat(targetPath);
           // File exists in cwd → tool created it, record as addition
-          const lines = await countLines(cwdPath);
-          changes.push({ path: actualRel, added: lines, removed: 0 });
+          const lines = await countLines(targetPath);
+          changes.push({ path: displayPath, added: lines, removed: 0 });
           // Move pre-write marker to seeds dir
           await moveFile(absPath, path.join(seedDir, relPath));
           // Save post-write version to seeds/<N>/post/<path>
-          await copyFileReflink(cwdPath, path.join(postDir, actualRel));
+          await copyFileReflink(targetPath, path.join(postDir, actualRel));
         } catch {
           // File doesn't exist in cwd → tool didn't create it (error?), skip
           await rm(absPath, { force: true });
         }
       } else {
         // Regular pre-write file
-        const cwdPath = path.join(cwd, relPath);
+        const targetPath = path.resolve("/", relPath);
+        const displayPath = getDisplayPath(targetPath, cwd);
 
         try {
-          await stat(cwdPath);
+          await stat(targetPath);
           // File exists in cwd → compare with pre-write
-          const diff = await this.computeFileDiff(absPath, cwdPath);
+          const diff = await this.computeFileDiff(absPath, targetPath);
           if (diff) {
-            changes.push({ path: relPath, added: diff.added, removed: diff.removed });
+            changes.push({ path: displayPath, added: diff.added, removed: diff.removed });
             // Move pre-write to seeds dir
             await moveFile(absPath, path.join(seedDir, relPath));
             // Save post-write version to seeds/<N>/post/<path>
-            await copyFileReflink(cwdPath, path.join(postDir, relPath));
+            await copyFileReflink(targetPath, path.join(postDir, relPath));
           } else {
             // No change — discard pre-write
             await rm(absPath, { force: true });
@@ -239,7 +242,7 @@ export class SnapshotManager {
         } catch {
           // File doesn't exist in cwd → tool deleted it
           const lines = await countLines(absPath);
-          changes.push({ path: relPath, added: 0, removed: lines });
+          changes.push({ path: displayPath, added: 0, removed: lines });
           // Keep pre-write in seeds dir for undo (re-creation)
           await moveFile(absPath, path.join(seedDir, relPath));
           // Save .deleted marker in post-write for redo
@@ -350,4 +353,14 @@ function contentLineCount(content: string): number {
 /** MD5 hash of content. */
 function hashContent(content: string): string {
   return createHash("md5").update(content).digest("hex");
+}
+
+/** Get relative display path for files inside cwd, or absolute path for files outside cwd. */
+function getDisplayPath(targetAbsPath: string, cwd?: string): string {
+  if (!cwd) return targetAbsPath;
+  const rel = path.relative(cwd, targetAbsPath);
+  if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+    return rel;
+  }
+  return targetAbsPath;
 }

@@ -86,13 +86,14 @@ describe("SnapshotManager", () => {
       for (const s of seeds) {
         const seedDir = path.join(seedsDir, String(s.id));
         for (const [file, content] of Object.entries(s.files)) {
+          const absPath = path.join(cwd, file);
           if (content === null) {
             // .deleted marker
-            const fp = path.join(seedDir, file + ".deleted");
+            const fp = path.join(seedDir, absPath + ".deleted");
             await mkdir(path.dirname(fp), { recursive: true });
             await writeFile(fp, "");
           } else {
-            const fp = path.join(seedDir, file);
+            const fp = path.join(seedDir, absPath);
             await mkdir(path.dirname(fp), { recursive: true });
             await writeFile(fp, content);
           }
@@ -257,14 +258,17 @@ describe("SnapshotManager", () => {
 
       // Seed 1 post: creates a.txt = "v1"
       const seed1Post = path.join(seedsDir, "1", "post");
-      await mkdir(seed1Post, { recursive: true });
-      await writeFile(path.join(seed1Post, "a.txt"), "v1");
+      const aAbs = path.join(cwd, "a.txt");
+      const bAbs = path.join(cwd, "b.txt");
+      await mkdir(path.dirname(path.join(seed1Post, aAbs)), { recursive: true });
+      await writeFile(path.join(seed1Post, aAbs), "v1");
 
       // Seed 2 post: updates a.txt = "v2", creates b.txt = "b1"
       const seed2Post = path.join(seedsDir, "2", "post");
-      await mkdir(seed2Post, { recursive: true });
-      await writeFile(path.join(seed2Post, "a.txt"), "v2");
-      await writeFile(path.join(seed2Post, "b.txt"), "b1");
+      await mkdir(path.dirname(path.join(seed2Post, aAbs)), { recursive: true });
+      await writeFile(path.join(seed2Post, aAbs), "v2");
+      await mkdir(path.dirname(path.join(seed2Post, bAbs)), { recursive: true });
+      await writeFile(path.join(seed2Post, bAbs), "b1");
 
       const sm = new SnapshotManager();
 
@@ -288,8 +292,9 @@ describe("SnapshotManager", () => {
 
       // Seed 1 post: has remove.txt.deleted
       const seed1Post = path.join(seedsDir, "1", "post");
-      await mkdir(seed1Post, { recursive: true });
-      await writeFile(path.join(seed1Post, "remove.txt.deleted"), "");
+      const removeAbs = path.join(cwd, "remove.txt");
+      await mkdir(path.dirname(path.join(seed1Post, removeAbs)), { recursive: true });
+      await writeFile(path.join(seed1Post, removeAbs + ".deleted"), "");
 
       const sm = new SnapshotManager();
       await sm.redoFromSeed(seedsDir, 1, 1, cwd);
@@ -307,10 +312,11 @@ describe("SnapshotManager", () => {
       const seedId = 5;
       await mkdir(cwd, { recursive: true });
 
-      // Setup: .tmp/ has pre-write of foo.ts (1 line)
-      await mkdir(tmpDir, { recursive: true });
-      await writeFile(path.join(tmpDir, "foo.ts"), "before edit");
-      await writeFile(path.join(cwd, "foo.ts"), "after edit\nnew line\n");
+      const fooAbs = path.join(cwd, "foo.ts");
+      // Setup: .tmp/ has pre-write of foo.ts (1 line) with full path
+      await mkdir(path.dirname(path.join(tmpDir, fooAbs)), { recursive: true });
+      await writeFile(path.join(tmpDir, fooAbs), "before edit");
+      await writeFile(fooAbs, "after edit\nnew line\n");
 
       const sm = new SnapshotManager();
       const changes = await sm.finalizeTurn(tmpDir, seedsDir, seedId, cwd);
@@ -323,14 +329,14 @@ describe("SnapshotManager", () => {
 
       // seeds/<seedId>/ should contain foo.ts (pre-write)
       const seedContent = await readFile(
-        path.join(seedsDir, String(seedId), "foo.ts"),
+        path.join(seedsDir, String(seedId), fooAbs),
         "utf8",
       );
       expect(seedContent).toBe("before edit");
 
       // seeds/<seedId>/post/ should contain foo.ts (post-write)
       const postContent = await readFile(
-        path.join(seedsDir, String(seedId), "post", "foo.ts"),
+        path.join(seedsDir, String(seedId), "post", fooAbs),
         "utf8",
       );
       expect(postContent).toBe("after edit\nnew line\n");
@@ -346,9 +352,10 @@ describe("SnapshotManager", () => {
       const cwd = path.join(base, "cwd");
       await mkdir(cwd, { recursive: true });
 
-      await mkdir(tmpDir, { recursive: true });
-      await writeFile(path.join(tmpDir, "same.txt"), "content");
-      await writeFile(path.join(cwd, "same.txt"), "content");
+      const sameAbs = path.join(cwd, "same.txt");
+      await mkdir(path.dirname(path.join(tmpDir, sameAbs)), { recursive: true });
+      await writeFile(path.join(tmpDir, sameAbs), "content");
+      await writeFile(sameAbs, "content");
 
       const sm = new SnapshotManager();
       const changes = await sm.finalizeTurn(tmpDir, seedsDir, 1, cwd);
@@ -365,11 +372,12 @@ describe("SnapshotManager", () => {
       const cwd = path.join(base, "cwd");
       await mkdir(cwd, { recursive: true });
 
-      await mkdir(tmpDir, { recursive: true });
+      const newAbs = path.join(cwd, "new.ts");
+      await mkdir(path.dirname(path.join(tmpDir, newAbs)), { recursive: true });
       // .deleted marker: file didn't exist before tool ran
-      await writeFile(path.join(tmpDir, "new.ts.deleted"), "");
+      await writeFile(path.join(tmpDir, newAbs + ".deleted"), "");
       // file was created by tool
-      await writeFile(path.join(cwd, "new.ts"), "brand new");
+      await writeFile(newAbs, "brand new");
 
       const sm = new SnapshotManager();
       const changes = await sm.finalizeTurn(tmpDir, seedsDir, 2, cwd);
@@ -381,7 +389,7 @@ describe("SnapshotManager", () => {
 
       // .deleted marker should be in seeds/
       const seedContent = await readFile(
-        path.join(seedsDir, "2", "new.ts.deleted"),
+        path.join(seedsDir, "2", newAbs + ".deleted"),
         "utf8",
       );
       expect(seedContent).toBe("");
@@ -394,8 +402,9 @@ describe("SnapshotManager", () => {
       const cwd = path.join(base, "cwd");
       await mkdir(cwd, { recursive: true });
 
-      await mkdir(tmpDir, { recursive: true });
-      await writeFile(path.join(tmpDir, "delete-me.ts"), "will be deleted");
+      const deleteAbs = path.join(cwd, "delete-me.ts");
+      await mkdir(path.dirname(path.join(tmpDir, deleteAbs)), { recursive: true });
+      await writeFile(path.join(tmpDir, deleteAbs), "will be deleted");
       // cwd has no such file
 
       const sm = new SnapshotManager();
@@ -408,10 +417,38 @@ describe("SnapshotManager", () => {
 
       // seed should have the pre-write content for undo (restoration)
       const seedContent = await readFile(
-        path.join(seedsDir, "3", "delete-me.ts"),
+        path.join(seedsDir, "3", deleteAbs),
         "utf8",
       );
       expect(seedContent).toBe("will be deleted");
+    });
+
+    it("handles files outside cwd (full path mirroring)", async () => {
+      const base = await testDir();
+      const seedsDir = path.join(base, "seeds");
+      const tmpDir = path.join(base, ".tmp");
+      const cwd = path.join(base, "cwd");
+      const outsideDir = path.join(base, "outside");
+      await mkdir(cwd, { recursive: true });
+      await mkdir(outsideDir, { recursive: true });
+
+      const outsideFile = path.join(outsideDir, "external.txt");
+      // Setup: .tmp/ has pre-write of outsideFile with full path
+      await mkdir(path.dirname(path.join(tmpDir, outsideFile)), { recursive: true });
+      await writeFile(path.join(tmpDir, outsideFile), "old external");
+      await writeFile(outsideFile, "new external\nextra line\n");
+
+      const sm = new SnapshotManager();
+      const changes = await sm.finalizeTurn(tmpDir, seedsDir, 4, cwd);
+
+      // Display path for file outside cwd should be the full absolute path
+      expect(changes.length).toBe(1);
+      expect(changes[0]!.path).toBe(outsideFile);
+      expect(changes[0]!.added).toBe(1);
+
+      // Undo to restore external file
+      await sm.undoToSeed(seedsDir, 4, cwd);
+      expect(await readFile(outsideFile, "utf8")).toBe("old external");
     });
   });
 

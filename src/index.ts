@@ -221,8 +221,7 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
 
     if (!filePath) return;
 
-    const relPath = path.relative(ctx.cwd, filePath);
-    if (pending.savedFiles.has(relPath)) return; // already saved in this turn
+    if (pending.savedFiles.has(filePath)) return; // already saved in this turn
 
     let sm = snapshots.getSnapshot(sessionId);
     if (!sm) {
@@ -235,8 +234,8 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
     const seedsDir = getSessionDir(sessionFile);
     const tmpDir = getTmpDir(seedsDir);
 
-    await sm.saveFileVersion(filePath, path.join(tmpDir, relPath));
-    pending.savedFiles.add(relPath);
+    await sm.saveFileVersion(filePath, path.join(tmpDir, filePath));
+    pending.savedFiles.add(filePath);
   });
 
   pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {

@@ -31,19 +31,19 @@ async function simulateTurn(
   const tmpDir = path.join(await path.dirname(seedsDir), `.tmp-${seedId}`);
 
   for (const { relPath, preWrite } of edits) {
-    const absPath = path.join(cwd, relPath);
+    const absPath = path.isAbsolute(relPath) ? relPath : path.join(cwd, relPath);
     await mkdir(path.dirname(absPath), { recursive: true });
 
     if (preWrite !== null) {
       await writeFile(absPath, preWrite);
     }
 
-    await sm.saveFileVersion(absPath, path.join(tmpDir, relPath));
+    await sm.saveFileVersion(absPath, path.join(tmpDir, absPath));
   }
 
   // Apply post-write contents
   for (const { relPath, postWrite } of edits) {
-    const absPath = path.join(cwd, relPath);
+    const absPath = path.isAbsolute(relPath) ? relPath : path.join(cwd, relPath);
     await mkdir(path.dirname(absPath), { recursive: true });
     await writeFile(absPath, postWrite);
   }
@@ -59,15 +59,16 @@ describe("event cycle simulation", () => {
     const sm = new SnapshotManager();
 
     await mkdir(cwd, { recursive: true });
-    await writeFile(path.join(cwd, "a.ts"), "line1\nline2\n");
+    const aAbs = path.join(cwd, "a.ts");
+    await writeFile(aAbs, "line1\nline2\n");
 
     // tool_call
     const tmp = path.join(base, ".tmp");
     await mkdir(tmp, { recursive: true });
-    await sm.saveFileVersion(path.join(cwd, "a.ts"), path.join(tmp, "a.ts"));
+    await sm.saveFileVersion(aAbs, path.join(tmp, aAbs));
 
     // tool modifies
-    await writeFile(path.join(cwd, "a.ts"), "line1\nline2\nline3\n");
+    await writeFile(aAbs, "line1\nline2\nline3\n");
 
     // agent_end
     const changes = await sm.finalizeTurn(tmp, seedsDir, 1, cwd);
@@ -78,7 +79,7 @@ describe("event cycle simulation", () => {
     expect(changes[0]!.removed).toBe(0);
 
     // seed preserves pre-write content
-    const seedContent = await readFile(path.join(seedsDir, "1", "a.ts"), "utf8");
+    const seedContent = await readFile(path.join(seedsDir, "1", aAbs), "utf8");
     expect(seedContent).toBe("line1\nline2\n");
 
     // .tmp cleaned up
@@ -94,12 +95,13 @@ describe("event cycle simulation", () => {
     await mkdir(cwd, { recursive: true });
 
     // tool_call for new file (doesn't exist yet)
+    const newAbs = path.join(cwd, "new.ts");
     const tmp = path.join(base, ".tmp");
     await mkdir(tmp, { recursive: true });
-    await sm.saveFileVersion(path.join(cwd, "new.ts"), path.join(tmp, "new.ts"));
+    await sm.saveFileVersion(newAbs, path.join(tmp, newAbs));
 
     // tool creates it
-    await writeFile(path.join(cwd, "new.ts"), "created\n");
+    await writeFile(newAbs, "created\n");
 
     const changes = await sm.finalizeTurn(tmp, seedsDir, 1, cwd);
 
@@ -108,8 +110,9 @@ describe("event cycle simulation", () => {
     expect(changes[0]!.added).toBe(1);
 
     // .deleted marker in seeds
-    const seedEntries = await readdir(path.join(seedsDir, "1"));
-    expect(seedEntries).toContain("new.ts.deleted");
+    const seedDeleted = path.join(seedsDir, "1", newAbs + ".deleted");
+    const seedDeletedContent = await readFile(seedDeleted, "utf8");
+    expect(seedDeletedContent).toBe("");
   });
 
   it("same file called multiple times: first pre-write preserved", async () => {
@@ -119,26 +122,27 @@ describe("event cycle simulation", () => {
     const sm = new SnapshotManager();
 
     await mkdir(cwd, { recursive: true });
-    await writeFile(path.join(cwd, "f.ts"), "original\n");
+    const fAbs = path.join(cwd, "f.ts");
+    await writeFile(fAbs, "original\n");
 
     // First tool_call (tracked by index.ts via Set<string>)
     const tmp = path.join(base, ".tmp");
     await mkdir(tmp, { recursive: true });
-    await sm.saveFileVersion(path.join(cwd, "f.ts"), path.join(tmp, "f.ts"));
+    await sm.saveFileVersion(fAbs, path.join(tmp, fAbs));
 
     // First tool_call modifies to v2
-    await writeFile(path.join(cwd, "f.ts"), "v2\nv2b\n");
+    await writeFile(fAbs, "v2\nv2b\n");
 
     // Second tool_call on same file — skipped (already saved)
     // Only the first tool_call matters
 
     // Second tool modifies to v3
-    await writeFile(path.join(cwd, "f.ts"), "v3\nv3b\nv3c\n");
+    await writeFile(fAbs, "v3\nv3b\nv3c\n");
 
     await sm.finalizeTurn(tmp, seedsDir, 1, cwd);
 
     // seed should have the pre-write from before v2 (which is "original")
-    const seedContent = await readFile(path.join(seedsDir, "1", "f.ts"), "utf8");
+    const seedContent = await readFile(path.join(seedsDir, "1", fAbs), "utf8");
     expect(seedContent).toBe("original\n");
   });
 
@@ -149,11 +153,12 @@ describe("event cycle simulation", () => {
     const sm = new SnapshotManager();
 
     await mkdir(cwd, { recursive: true });
-    await writeFile(path.join(cwd, "same.txt"), "unchanged\n");
+    const sameAbs = path.join(cwd, "same.txt");
+    await writeFile(sameAbs, "unchanged\n");
 
     const tmp = path.join(base, ".tmp");
     await mkdir(tmp, { recursive: true });
-    await sm.saveFileVersion(path.join(cwd, "same.txt"), path.join(tmp, "same.txt"));
+    await sm.saveFileVersion(sameAbs, path.join(tmp, sameAbs));
 
     // File content didn't change
     const changes = await sm.finalizeTurn(tmp, seedsDir, 1, cwd);
@@ -466,5 +471,34 @@ describe("event cycle simulation", () => {
     expect(selectedTitle).toBe("Rewind to checkpoint:");
     expect(selectedOptions[0]).toContain("No code changes");
     expect(navigatedId).toBe("u1");
+  });
+
+  it("external file write: no directory traversal and undo restores file outside cwd", async () => {
+    const base = await testDir();
+    const cwd = path.join(base, "cwd");
+    const outsideDir = path.join(base, "outside");
+    const seedsDir = path.join(base, "seeds");
+    const sm = new SnapshotManager();
+
+    await mkdir(cwd, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+
+    const outsideFile = path.join(outsideDir, "external.txt");
+
+    // Turn 1: Write to an external path outside cwd
+    await simulateTurn(cwd, sm, seedsDir, 1, [
+      { relPath: outsideFile, preWrite: null, postWrite: "external v1\n" },
+    ]);
+
+    // Check that seedsDir contains the mirrored full path, not an escaped path
+    expect(await readFile(outsideFile, "utf8")).toBe("external v1\n");
+
+    // Verify .deleted tombstone is in seeds/1/<outsideFile>.deleted
+    const seedDeleted = path.join(seedsDir, "1", outsideFile + ".deleted");
+    expect(await readFile(seedDeleted, "utf8")).toBe("");
+
+    // Undo seed 1 -> outside file should be removed (created in turn 1)
+    await sm.undoToSeed(seedsDir, 1, cwd);
+    await expect(readFile(outsideFile)).rejects.toThrow();
   });
 });
