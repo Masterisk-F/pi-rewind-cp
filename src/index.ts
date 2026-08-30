@@ -1,9 +1,9 @@
 /**
- * pi-rewind-cow — CoW reflink-based checkpoint extension for Pi.
+ * pi-rewind-cp — CoW reflink-based checkpoint extension for Pi.
  *
- * Per-file undo by hooking write/edit tool calls to save pre-write states.
+ * Per-file undo/redo by hooking write/edit tool calls to save pre-write and post-write states.
  * Registers `/rewind` and `/checkpoint` commands.
- * `/tree` file sync is not supported (non-linear undo limitation).
+ * Full tree navigation (`/tree`) support.
  */
 
 import path from "node:path";
@@ -19,8 +19,9 @@ import type {
   SessionTreeEvent,
   TurnEndEvent,
   ToolCallEvent,
+  ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
-import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
+import { isToolCallEventType, isWriteToolResult, isEditToolResult } from "@earendil-works/pi-coding-agent";
 
 import { SnapshotManager } from "./snapshot-manager";
 import { loadConfig } from "./config";
@@ -37,6 +38,8 @@ import {
 import { handleRewind } from "./commands/rewind";
 import { openCheckpointList } from "./commands/checkpoint";
 import { extractFirstUserPrompt, findLastUserEntry, extractPrompt } from "./utils/prompt";
+import { buildBranchToEntry, getTreeEventRecord } from "./utils/tree-entry";
+import { resolveTreeNavigation } from "./utils/branch-checkpoints";
 import { isRecord } from "./guards";
 
 export interface PendingTurn {
@@ -45,6 +48,7 @@ export interface PendingTurn {
   prompt: string;
   seedId: number;
   savedFiles: Set<string>;
+  hasCheckpoint?: boolean;
 }
 
 /**
@@ -58,7 +62,6 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
   const pendingTurns = new SessionStateMap<PendingTurn>();
   const seedCounters = new SessionStateMap<number>();
   const sessionConfigs = new SessionStateMap<ReturnType<typeof loadConfig>>();
-  const sessionSeedsDirs = new SessionStateMap<string>();
   const sessionCwds = new SessionStateMap<string>();
   const sessionFiles = new SessionStateMap<string>();
 
@@ -126,7 +129,7 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
     const sessionFile = ctx.sessionManager.getSessionFile() ?? "";
     const sessionId = ctx.sessionManager.getSessionId();
     sessionFiles.set(sessionId, sessionFile);
-    const config = loadConfig({ "pi-rewind-cow": {} });
+    const config = loadConfig({ "pi-rewind-cp": {} });
     sessionConfigs.set(sessionId, config);
     sessionCwds.set(sessionId, ctx.cwd);
 
@@ -143,10 +146,8 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
     // Cleanup on session shutdown
   });
 
-  pi.on("input", async (_event: unknown, ctx: ExtensionContext) => {
-    const sessionId = ctx.sessionManager.getSessionId();
-    // Clear any code restore warning (context might show it)
-    // No-op for now; future: show warning when tree restore failed
+  pi.on("input", async (_event: unknown, _ctx: ExtensionContext) => {
+    // Clear warnings / state on user input
   });
 
   pi.on("message_start", async (event: unknown, ctx: ExtensionContext) => {
@@ -158,16 +159,9 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
     if (!config.enabled || !config.autoCheckpoint) return;
 
     await queue.run(sessionId, async () => {
-      // Finalize any pending turn from a previous assistant message
       let pending = pendingTurns.getOrUndefined(sessionId);
-      if (pending) {
-        const sm = snapshots.getSnapshot(sessionId);
-        if (sm) {
-          await finalizePendingTurn(sm, pending, sessionId);
-        }
-      }
+      if (pending) return;
 
-      // Find current user leaf entry
       const leaf = findLastUserEntry(ctx.sessionManager.getBranch());
       if (!leaf || !isRecord(leaf)) return;
 
@@ -175,11 +169,9 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
       const prompt = extractPrompt(leaf as Record<string, unknown>);
       const seedId = getOrCreateSeedCounter(sessionId);
 
-      // Store session file reference
       const sessionFile = ctx.sessionManager.getSessionFile() ?? "";
       sessionFiles.set(sessionId, sessionFile);
 
-      // Ensure we have a SnapshotManager for this session
       const seedsDir = getSessionDir(sessionFile);
       await mkdir(seedsDir, { recursive: true });
 
@@ -201,8 +193,23 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
 
   pi.on("tool_call", async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const sessionId = ctx.sessionManager.getSessionId();
-    const pending = pendingTurns.getOrUndefined(sessionId);
-    if (!pending) return;
+    let pending = pendingTurns.getOrUndefined(sessionId);
+
+    // If message_start was not received or pending was cleared, initialize pending turn
+    if (!pending) {
+      const leaf = findLastUserEntry(ctx.sessionManager.getBranch());
+      const userEntryId = leaf && isRecord(leaf) ? (leaf.id as string) : "";
+      const prompt = leaf && isRecord(leaf) ? extractPrompt(leaf) : "";
+      const seedId = getOrCreateSeedCounter(sessionId);
+      pending = {
+        turnId: crypto.randomUUID(),
+        userEntryId,
+        prompt,
+        seedId,
+        savedFiles: new Set(),
+      };
+      pendingTurns.set(sessionId, pending);
+    }
 
     let filePath: string | undefined;
 
@@ -214,22 +221,68 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
 
     if (!filePath) return;
 
-    const relPath = path.relative(ctx.cwd, filePath);
-    if (pending.savedFiles.has(relPath)) return; // already saved in this turn
+    if (pending.savedFiles.has(filePath)) return; // already saved in this turn
 
-    const sm = snapshots.getSnapshot(sessionId);
-    if (!sm) return;
+    let sm = snapshots.getSnapshot(sessionId);
+    if (!sm) {
+      sm = new SnapshotManager();
+      snapshots.setSnapshot(sessionId, sm);
+    }
 
     const sessionFile = ctx.sessionManager.getSessionFile() ?? "";
+    sessionFiles.set(sessionId, sessionFile);
     const seedsDir = getSessionDir(sessionFile);
     const tmpDir = getTmpDir(seedsDir);
 
-    await sm.saveFileVersion(filePath, path.join(tmpDir, relPath));
-    pending.savedFiles.add(relPath);
+    await sm.saveFileVersion(filePath, path.join(tmpDir, filePath));
+    pending.savedFiles.add(filePath);
+  });
+
+  pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
+    if (!isWriteToolResult(event) && !isEditToolResult(event)) return;
+
+    // Resolve the target file for this specific tool result (D-01).
+    const inputPath = (event.input as Record<string, unknown>)?.path;
+    if (typeof inputPath !== "string") return;
+    const filePath = path.resolve(ctx.cwd, inputPath);
+
+    const sessionId = ctx.sessionManager.getSessionId();
+    const toolCallId = event.toolCallId;
+
+    await queue.run(sessionId, async () => {
+      // Re-read the latest pending inside the serialized queue (D-02).
+      const pending = pendingTurns.getOrUndefined(sessionId);
+      if (!pending || !pending.savedFiles.has(filePath)) return;
+
+      const sm = snapshots.getSnapshot(sessionId);
+      if (!sm) return;
+
+      const sessionFile = ctx.sessionManager.getSessionFile() ?? sessionFiles.getOrUndefined(sessionId) ?? "";
+      const seedsDir = getSessionDir(sessionFile);
+      const tmpDir = getTmpDir(seedsDir);
+      const cwd = sessionCwds.getOrUndefined(sessionId) ?? "";
+      const toolEntryId = ctx.sessionManager.getLeafId() ?? undefined;
+      const seedId = pending.seedId;
+
+      // Finalize only the target file (D-01).
+      const changes = await sm.finalizeFile(tmpDir, seedsDir, seedId, cwd, filePath);
+      pending.savedFiles.delete(filePath);
+
+      appendCheckpointEntry(pending, seedId, toolEntryId, toolCallId, changes);
+
+      if (sessionFile) {
+        await syncManifest(sessionFile, sessionId, cwd, [], pending.prompt);
+      }
+
+      // Allocate a fresh seedId/turnId for the next file's checkpoint.
+      pending.seedId = getOrCreateSeedCounter(sessionId);
+      pending.turnId = crypto.randomUUID();
+      pending.hasCheckpoint = true;
+    });
   });
 
   pi.on("turn_end", async (_event: TurnEndEvent, _ctx: ExtensionContext) => {
-    // No-op: finalize happens in agent_end
+    // No-op: finalized per tool_result
   });
 
   pi.on("agent_end", async (_event: unknown, ctx: ExtensionContext) => {
@@ -241,60 +294,118 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
       const sm = snapshots.getSnapshot(sessionId);
       if (!sm) return;
 
-      await finalizePendingTurn(sm, pending, sessionId);
-
-      // Note: session_before_tree handling for tree restore is future work
+      if (pending.savedFiles.size > 0) {
+        const toolEntryId = ctx.sessionManager.getLeafId() ?? undefined;
+        await finalizePendingTurn(sm, pending, sessionId, toolEntryId);
+      } else if (!pending.hasCheckpoint && pending.userEntryId) {
+        await finalizePendingTurn(sm, pending, sessionId, undefined);
+      }
+      pendingTurns.delete(sessionId);
     });
   });
+
+  function appendCheckpointEntry(
+    pending: PendingTurn,
+    seedId: number,
+    toolEntryId: string | undefined,
+    toolCallId: string | undefined,
+    changes: { path: string; added: number; removed: number }[],
+  ): void {
+    pi.appendEntry("pi-checkpoint", {
+      v: 3,
+      kind: "checkpoint",
+      turnId: pending.turnId,
+      userEntryId: pending.userEntryId,
+      toolEntryId,
+      toolCallId,
+      seedId,
+      prompt: pending.prompt,
+      fileCount: changes.length,
+      fileChanges: changes,
+      createdAt: new Date().toISOString(),
+    });
+  }
 
   /**
    * Finalize the pending turn: move .tmp/ → seeds/<N>/, append checkpoint entry.
    */
-  async function finalizePendingTurn(sm: SnapshotManager, pending: PendingTurn, sessionId: string): Promise<void> {
-    if (pending.savedFiles.size === 0) {
-      pendingTurns.delete(sessionId);
-      return;
-    }
-
+  async function finalizePendingTurn(
+    sm: SnapshotManager,
+    pending: PendingTurn,
+    sessionId: string,
+    toolEntryId?: string,
+  ): Promise<void> {
     const sessionFile = sessionFiles.getOrUndefined(sessionId) ?? "";
     const seedsDir = getSessionDir(sessionFile);
     const tmpDir = getTmpDir(seedsDir);
 
     try {
-      const changes = await sm.finalizeTurn(tmpDir, seedsDir, pending.seedId, sessionCwds.getOrUndefined(sessionId) ?? "");
+      let changes: { path: string; added: number; removed: number }[] = [];
+      if (pending.savedFiles.size > 0) {
+        changes = await sm.finalizeTurn(tmpDir, seedsDir, pending.seedId, sessionCwds.getOrUndefined(sessionId) ?? "");
+      }
 
-      if (changes.length > 0) {
-        pi.appendEntry("pi-checkpoint", {
-          v: 3,
-          kind: "checkpoint",
-          turnId: pending.turnId,
-          userEntryId: pending.userEntryId,
-          seedId: pending.seedId,
-          prompt: pending.prompt,
-          fileCount: changes.length,
-          fileChanges: changes,
-          createdAt: new Date().toISOString(),
-        });
+      appendCheckpointEntry(pending, pending.seedId, toolEntryId, undefined, changes);
 
-        if (sessionFile) {
-          const cwd = sessionCwds.getOrUndefined(sessionId) ?? "";
-          await syncManifest(sessionFile, sessionId, cwd, [], pending.prompt);
-        }
+      if (sessionFile) {
+        const cwd = sessionCwds.getOrUndefined(sessionId) ?? "";
+        await syncManifest(sessionFile, sessionId, cwd, [], pending.prompt);
       }
     } catch (err) {
       // Finalization failed — clean up .tmp/ and continue
       await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    } finally {
-      pendingTurns.delete(sessionId);
     }
   }
 
-  pi.on("session_before_tree", async (_event: SessionBeforeTreeEvent, _ctx: ExtensionContext) => {
-    // No-op — file sync on tree navigation is future work
+  pi.on("session_before_tree", async (_event: SessionBeforeTreeEvent, ctx: ExtensionContext) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    const pending = pendingTurns.getOrUndefined(sessionId);
+    if (!pending) return;
+
+    await queue.run(sessionId, async () => {
+      const sm = snapshots.getSnapshot(sessionId);
+      if (!sm) return;
+      if (pending.savedFiles.size > 0) {
+        await finalizePendingTurn(sm, pending, sessionId);
+      } else if (!pending.hasCheckpoint && pending.userEntryId) {
+        await finalizePendingTurn(sm, pending, sessionId, undefined);
+      }
+      pendingTurns.delete(sessionId);
+    });
   });
 
-  pi.on("session_tree", async (_event: SessionTreeEvent, _ctx: ExtensionContext) => {
-    // No-op — file sync on tree navigation is future work
+  pi.on("session_tree", async (event: SessionTreeEvent, ctx: ExtensionContext) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    await queue.run(sessionId, async () => {
+      const sessionFile = ctx.sessionManager.getSessionFile() ?? sessionFiles.getOrUndefined(sessionId) ?? "";
+      if (!sessionFile) return;
+
+      const seedsDir = getSessionDir(sessionFile);
+      const cwd = sessionCwds.getOrUndefined(sessionId) ?? ctx.cwd;
+      const sm = snapshots.getSnapshot(sessionId) ?? new SnapshotManager();
+
+      const treeEvent = getTreeEventRecord(event);
+      const entries = ctx.sessionManager.getEntries();
+
+      const currentBranch = ctx.sessionManager.getBranch();
+      const oldBranch = treeEvent?.oldLeafId ? buildBranchToEntry(entries, treeEvent.oldLeafId) : [];
+      const targetBranch = treeEvent?.newLeafId ? buildBranchToEntry(entries, treeEvent.newLeafId) : currentBranch;
+
+      const plan = resolveTreeNavigation(entries, oldBranch, targetBranch);
+
+      await sm.withLock(seedsDir, async () => {
+        if (plan.undoTargetSeedId !== undefined) {
+          await sm.undoToSeed(seedsDir, plan.undoTargetSeedId, cwd);
+        }
+        if (plan.redoStartSeedId !== undefined && plan.redoEndSeedId !== undefined) {
+          await sm.redoFromSeed(seedsDir, plan.redoStartSeedId, plan.redoEndSeedId, cwd);
+        }
+      });
+
+      if (plan.undoTargetSeedId !== undefined || plan.redoStartSeedId !== undefined) {
+        ctx.ui.notify("Files synchronized with checkpoint", "info");
+      }
+    });
   });
 
   // ── Commands ──
@@ -309,26 +420,16 @@ export default function (pi: ExtensionAPI, provider?: SnapshotProvider) {
         return;
       }
 
-      const sessionFile = ctx.sessionManager.getSessionFile() ?? "";
-      const seedsDir = getSessionDir(sessionFile);
-      const sm = snapshots.getSnapshot(sessionId) ?? new SnapshotManager();
       const entries = ctx.sessionManager.getEntries();
       const branch = ctx.sessionManager.getBranch();
 
       await handleRewind({
-        sm,
-        seedsDir,
-        cwd: ctx.cwd,
         entries,
         branch,
         notify: (msg, type) => ctx.ui.notify(msg, type),
         select: async (title, options) => ctx.ui.select(title, options),
-        onNavigateTree: async (entryId) => {
-          try {
-            await ctx.navigateTree(entryId);
-          } catch {
-            // Tree navigation may fail — that's ok
-          }
+        navigateTree: async (entryId) => {
+          await ctx.navigateTree(entryId);
         },
       });
     },

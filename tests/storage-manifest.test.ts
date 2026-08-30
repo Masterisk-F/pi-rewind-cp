@@ -5,7 +5,7 @@ import os from "node:os";
 import { writeCheckpointStorageManifest, readCheckpointStorageManifest, isCheckpointStorageManifest } from "../src/storage-manifest";
 import { getManifestPath } from "../src/resolver";
 
-const TEST_ROOT = path.join(os.homedir(), ".pi", "agent", "pi-rewind-cow", "test", "manifest");
+const TEST_ROOT = path.join(os.homedir(), ".pi", "agent", "pi-rewind-cp", "test", "manifest");
 
 async function clean() {
   await rm(TEST_ROOT, { recursive: true, force: true });

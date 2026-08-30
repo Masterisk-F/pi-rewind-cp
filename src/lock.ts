@@ -1,7 +1,7 @@
 import { mkdir, rmdir, stat, rm, utimes } from "node:fs/promises";
 import path from "node:path";
 
-const LOCK_DIR_NAME = ".pi-rewind-cow-lock";
+const LOCK_DIR_NAME = ".pi-rewind-cp-lock";
 const STALE_MS = 30_000;
 const POLL_INTERVAL_MS = 50;
 const LOCK_ACQUIRE_TIMEOUT_MS = 60_000;

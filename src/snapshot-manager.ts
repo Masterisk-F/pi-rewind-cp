@@ -69,38 +69,66 @@ export class SnapshotManager {
 
     for (const seedId of seedIds) {
       const seedDir = path.join(seedsDir, String(seedId));
-      await this._applySeedUndo(seedDir, cwd);
+      await this._applyFiles(seedDir, cwd, ["post"]);
     }
   }
 
   /**
-   * Apply a single seed's undo operations to cwd.
+   * Redo (forward-apply) from startSeedId up to endSeedId (ascending).
+   *
+   * For each seed's `post/` directory:
+   * - `.deleted` marker → `rm <cwd>/<path>` (file was deleted in that turn)
+   * - regular file → `cp --reflink=auto <seed>/post/<path> <cwd>/<path>` (put back post-write)
    */
-  private async _applySeedUndo(seedDir: string, cwd: string): Promise<void> {
-    let seedFiles: string[];
+  async redoFromSeed(
+    seedsDir: string,
+    startSeedId: number,
+    endSeedId: number,
+    cwd: string,
+  ): Promise<void> {
+    let entries: string[];
     try {
-      seedFiles = await walkDir(seedDir);
+      entries = await readdir(seedsDir, { withFileTypes: false });
     } catch {
       return;
     }
 
-    for (const absPath of seedFiles) {
-      const relPath = path.relative(seedDir, absPath);
+    const seedIds = entries
+      .filter((name) => /^\d+$/.test(name))
+      .map(Number)
+      .filter((n) => n >= startSeedId && n <= endSeedId)
+      .sort((a, b) => a - b); // ascending
+
+    for (const seedId of seedIds) {
+      const postDir = path.join(seedsDir, String(seedId), "post");
+      await this._applyFiles(postDir, cwd);
+    }
+  }
+
+  /**
+   * Apply files from a source directory (undo pre-write or redo post-write) to cwd.
+   */
+  private async _applyFiles(sourceDir: string, _cwd: string = "", excludeDirs: string[] = []): Promise<void> {
+    let files: string[];
+    try {
+      files = await walkDir(sourceDir, excludeDirs);
+    } catch {
+      return;
+    }
+
+    for (const absPath of files) {
+      const relPath = path.relative(sourceDir, absPath);
 
       if (relPath.endsWith(".deleted")) {
-        // Tombstone marker — file was created in this turn, undo = remove it
-        const targetPath = path.join(
-          cwd,
-          relPath.slice(0, -".deleted".length),
-        );
+        const cleanRel = relPath.slice(0, -".deleted".length);
+        const targetPath = path.resolve("/", cleanRel);
         try {
           await rm(targetPath, { force: true });
         } catch {
           // continue with remaining files
         }
       } else {
-        // Regular file — this is the pre-write state, restore it
-        const targetPath = path.join(cwd, relPath);
+        const targetPath = path.resolve("/", relPath);
         try {
           await mkdir(path.dirname(targetPath), { recursive: true });
           execSync(
@@ -148,6 +176,102 @@ export class SnapshotManager {
   }
 
   /**
+   * Finalize a single file: process its pre-write from .tmp/, move to seeds/<N>/,
+   * save post-write version, and return FileChange[].
+   *
+   * Only the specified file is processed; other files in .tmp/ remain untouched.
+   */
+  async finalizeFile(
+    tmpDir: string,
+    seedsDir: string,
+    seedId: number,
+    cwd: string,
+    filePath: string,
+  ): Promise<FileChange[]> {
+    const seedDir = path.join(seedsDir, String(seedId));
+    const postDir = path.join(seedDir, "post");
+    const relPath = path.relative("/", filePath);
+    const tmpPrePath = path.join(tmpDir, filePath);
+    const tmpDeletedPath = tmpPrePath + ".deleted";
+
+    const changes: FileChange[] = [];
+
+    if (await pathExists(tmpDeletedPath)) {
+      const change = await this._finalizeOneFile(tmpDeletedPath, relPath + ".deleted", seedDir, postDir, cwd);
+      if (change) changes.push(change);
+    } else if (await pathExists(tmpPrePath)) {
+      const change = await this._finalizeOneFile(tmpPrePath, relPath, seedDir, postDir, cwd);
+      if (change) changes.push(change);
+    }
+
+    // If no changes produced, remove the empty seed dir.
+    if (changes.length === 0) {
+      await rm(seedDir, { recursive: true, force: true });
+    }
+
+    return changes;
+  }
+
+  /**
+   * Finalize a single pre-write file entry (regular file or .deleted tombstone).
+   * Moves pre-write to seedDir, saves post-write to postDir, returns FileChange or null.
+   */
+  private async _finalizeOneFile(
+    absPath: string,
+    relPath: string,
+    seedDir: string,
+    postDir: string,
+    cwd: string,
+  ): Promise<FileChange | null> {
+    if (relPath.endsWith(".deleted")) {
+      // Tombstone marker: file was NEWLY CREATED by the tool
+      const actualRel = relPath.slice(0, -".deleted".length);
+      const targetPath = path.resolve("/", actualRel);
+      const displayPath = getDisplayPath(targetPath, cwd);
+
+      try {
+        await stat(targetPath);
+        // File exists in cwd → tool created it, record as addition
+        const lines = await countLines(targetPath);
+        await moveFile(absPath, path.join(seedDir, relPath));
+        await copyFileReflink(targetPath, path.join(postDir, actualRel));
+        return { path: displayPath, added: lines, removed: 0 };
+      } catch {
+        // File doesn't exist in cwd → tool didn't create it, skip
+        await rm(absPath, { force: true });
+        return null;
+      }
+    } else {
+      // Regular pre-write file
+      const targetPath = path.resolve("/", relPath);
+      const displayPath = getDisplayPath(targetPath, cwd);
+
+      try {
+        await stat(targetPath);
+        // File exists in cwd → compare with pre-write
+        const diff = await this.computeFileDiff(absPath, targetPath);
+        if (diff) {
+          await moveFile(absPath, path.join(seedDir, relPath));
+          await copyFileReflink(targetPath, path.join(postDir, relPath));
+          return { path: displayPath, added: diff.added, removed: diff.removed };
+        } else {
+          // No change — discard pre-write
+          await rm(absPath, { force: true });
+          return null;
+        }
+      } catch {
+        // File doesn't exist in cwd → tool deleted it
+        const lines = await countLines(absPath);
+        await moveFile(absPath, path.join(seedDir, relPath));
+        const postDeletedPath = path.join(postDir, relPath + ".deleted");
+        await mkdir(path.dirname(postDeletedPath), { recursive: true });
+        await writeFile(postDeletedPath, "", "utf8");
+        return { path: displayPath, added: 0, removed: lines };
+      }
+    }
+  }
+
+  /**
    * Finalize a turn: scan .tmp/, compute diffs, move contents to seeds/<N>/,
    * clean up .tmp/, and return FileChange[].
    *
@@ -167,64 +291,17 @@ export class SnapshotManager {
     }
 
     const seedDir = path.join(seedsDir, String(seedId));
+    const postDir = path.join(seedDir, "post");
     const changes: FileChange[] = [];
 
     for (const absPath of tmpFiles) {
       const relPath = path.relative(tmpDir, absPath);
-
-      if (relPath.endsWith(".deleted")) {
-        // Tombstone marker: file was NEWLY CREATED by the tool
-        const actualRel = relPath.slice(0, -".deleted".length);
-        const cwdPath = path.join(cwd, actualRel);
-
-        try {
-          await stat(cwdPath);
-          // File exists in cwd → tool created it, record as addition
-          const lines = await countLines(cwdPath);
-          changes.push({ path: actualRel, added: lines, removed: 0 });
-          // Move marker to seeds dir
-          await mkdir(path.dirname(path.join(seedDir, relPath)), {
-            recursive: true,
-          });
-          await rename(absPath, path.join(seedDir, relPath));
-        } catch {
-          // File doesn't exist in cwd → tool didn't create it (error?), skip
-          await rm(absPath, { force: true });
-        }
-      } else {
-        // Regular pre-write file
-        const cwdPath = path.join(cwd, relPath);
-
-        try {
-          await stat(cwdPath);
-          // File exists in cwd → compare with pre-write
-          const diff = await this.computeFileDiff(absPath, cwdPath);
-          if (diff) {
-            changes.push({ path: relPath, added: diff.added, removed: diff.removed });
-            // Move pre-write to seeds dir
-            await mkdir(path.dirname(path.join(seedDir, relPath)), {
-              recursive: true,
-            });
-            await rename(absPath, path.join(seedDir, relPath));
-          } else {
-            // No change — discard pre-write
-            await rm(absPath, { force: true });
-          }
-        } catch {
-          // File doesn't exist in cwd → tool deleted it
-          const lines = await countLines(absPath);
-          changes.push({ path: relPath, added: 0, removed: lines });
-          // Keep pre-write in seeds dir for undo (re-creation)
-          await mkdir(path.dirname(path.join(seedDir, relPath)), {
-            recursive: true,
-          });
-          await rename(absPath, path.join(seedDir, relPath));
-        }
-      }
+      const change = await this._finalizeOneFile(absPath, relPath, seedDir, postDir, cwd);
+      if (change) changes.push(change);
     }
 
-    // If no changes, remove empty seed dir
-    if (changes.length === 0) {
+    // If no changes, remove empty seed dir (only if we actually processed files).
+    if (changes.length === 0 && tmpFiles.length > 0) {
       await rm(seedDir, { recursive: true, force: true });
     }
 
@@ -242,10 +319,33 @@ export class SnapshotManager {
   }
 }
 
+/** Move file ensuring destination directory exists. */
+async function moveFile(srcPath: string, destPath: string): Promise<void> {
+  await mkdir(path.dirname(destPath), { recursive: true });
+  await rename(srcPath, destPath);
+}
+
+/** Copy file via cp --reflink=auto ensuring destination directory exists. */
+async function copyFileReflink(srcPath: string, destPath: string): Promise<void> {
+  await mkdir(path.dirname(destPath), { recursive: true });
+  execSync(`cp --reflink=auto ${shellEscape(srcPath)} ${shellEscape(destPath)}`, { stdio: "pipe" });
+}
+
+/** Check if a file exists on disk. */
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await stat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Walk all files in a directory recursively, returning absolute paths. */
-async function walkDir(dir: string): Promise<string[]> {
+async function walkDir(dir: string, excludeDirs: string[] = []): Promise<string[]> {
   const results: string[] = [];
   const stack = [dir];
+  const excludeSet = new Set(excludeDirs);
   while (stack.length > 0) {
     const current = stack.pop()!;
     let entries;
@@ -255,7 +355,8 @@ async function walkDir(dir: string): Promise<string[]> {
       continue;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith(".pi-rewind-cow-lock")) continue;
+      if (entry.name.startsWith(".pi-rewind-cp-lock")) continue;
+      if (entry.isDirectory() && excludeSet.has(entry.name) && current === dir) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
         stack.push(fullPath);
@@ -309,4 +410,14 @@ function contentLineCount(content: string): number {
 /** MD5 hash of content. */
 function hashContent(content: string): string {
   return createHash("md5").update(content).digest("hex");
+}
+
+/** Get relative display path for files inside cwd, or absolute path for files outside cwd. */
+function getDisplayPath(targetAbsPath: string, cwd?: string): string {
+  if (!cwd) return targetAbsPath;
+  const rel = path.relative(cwd, targetAbsPath);
+  if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+    return rel;
+  }
+  return targetAbsPath;
 }

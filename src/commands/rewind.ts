@@ -1,17 +1,31 @@
-import { SnapshotManager } from "../snapshot-manager";
 import { getBranchCheckpointEntries } from "../utils/branch-checkpoints";
-import { buildCheckpointItem, runRestoreMode } from "./restore-mode";
-import type { CheckpointEntry } from "../checkpoint-entry";
+import type { CheckpointEntry, FileChange } from "../checkpoint-entry";
 
 export interface RewindOptions {
-  sm: SnapshotManager;
-  seedsDir: string;
-  cwd: string;
   entries: unknown[];
   branch: unknown[];
   notify?: (msg: string, type?: "info" | "warning" | "error") => void;
   select?: (title: string, options: string[]) => Promise<string | undefined>;
-  onNavigateTree?: (entryId: string) => Promise<void>;
+  navigateTree: (entryId: string) => Promise<unknown>;
+}
+
+/** Format a single file change line for terminal display. */
+function formatChangeLine(change: FileChange): string {
+  return `\x1b[38;5;245m${change.path} \x1b[38;5;2m+${change.added}\x1b[38;5;245m \x1b[38;5;1m-${change.removed}\x1b[0m`;
+}
+
+/** Build a display string for a checkpoint entry. */
+export function buildCheckpointItem(cp: CheckpointEntry): string {
+  const header = cp.prompt;
+  if (cp.fileCount === 0) return `${header}\n   \x1b[38;5;245mNo code changes\x1b[0m\n`;
+  if (cp.fileChanges.length === 0) return `${header}\n   \x1b[38;5;245m${cp.fileCount} file${cp.fileCount > 1 ? "s" : ""} changed\x1b[0m\n`;
+  if (cp.fileChanges.length === 1) {
+    const change = cp.fileChanges[0]!;
+    return `${header}\n   ${formatChangeLine(change)}\n`;
+  }
+  const totalAdded = cp.fileChanges.reduce((sum, change) => sum + change.added, 0);
+  const totalRemoved = cp.fileChanges.reduce((sum, change) => sum + change.removed, 0);
+  return `${header}\n   \x1b[38;5;245m${cp.fileCount} files changed  \x1b[38;5;2m+${totalAdded}\x1b[38;5;245m \x1b[38;5;1m-${totalRemoved}\x1b[0m\n`;
 }
 
 export async function handleRewind(options: RewindOptions): Promise<void> {
@@ -40,26 +54,11 @@ export async function handleRewind(options: RewindOptions): Promise<void> {
   const targetCp = cps[items.indexOf(selected)];
   if (!targetCp) return;
 
-  // Restore mode selection
-  const hasFileChanges = cps.some((cp) => cp.fileCount > 0);
-  const modes = hasFileChanges
-    ? ["Restore code and conversation", "Restore conversation", "Restore code"]
-    : ["Restore conversation"];
+  const targetEntryId = targetCp.userEntryId;
 
-  const mode = await select("Restore mode:", modes);
-  if (!mode) return;
-
-  const latest = cps[cps.length - 1];
-  if (!latest) return;
-
-  await runRestoreMode({
-    sm: options.sm,
-    seedsDir: options.seedsDir,
-    cwd: options.cwd,
-    targetCp,
-    latestCp: latest,
-    mode: mode as "Restore code" | "Restore conversation" | "Restore code and conversation",
-    notify,
-    onNavigateTree: mode !== "Restore code" ? options.onNavigateTree : undefined,
-  });
+  try {
+    await options.navigateTree(targetEntryId);
+  } catch (err) {
+    notify(`Navigation failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+  }
 }
